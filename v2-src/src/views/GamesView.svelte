@@ -13,10 +13,15 @@
     computeIntersectedGames,
     decodeGameDataIntoMap,
     extractSteamIdentifier,
+    formatPlaytime,
     GAME_FLAG_DEFS,
     parseOwnedAppsPayload,
+    parsePlayersHash,
     type FlagFilterState,
     type GameMetaRecord,
+    type GamesSortCol,
+    type IntersectedGameRow,
+    type PlaytimeFilterMode,
     type SteamPlayerProfile,
   } from '../lib/games-logic.ts';
 
@@ -37,6 +42,7 @@
 
   let players = $state<SteamPlayerProfile[]>([]);
   let ownedByPlayer = $state<Map<string, Set<string>>>(new Map());
+  let playtimeByPlayer = $state<Map<string, Map<string, number>>>(new Map());
   let metaMap = $state<Map<string, GameMetaRecord>>(new Map());
   let fallbackNames = $state<Map<string, string>>(new Map());
   const loadedShards = new Set<string>();
@@ -45,9 +51,14 @@
   let query = $state('');
   let minOwnersMode = $state<'all' | 'custom'>('all');
   let customMinOwners = $state(1);
+  let playtimeFilter = $state<PlaytimeFilterMode>('all');
   let flagStates = $state<Record<string, FlagFilterState>>({});
-  let sortCol = $state<'name' | 'appid' | 'owners'>('name');
+  let sortCol = $state<GamesSortCol>('name');
   let sortDir = $state<'asc' | 'desc'>('asc');
+
+  let pickedGame = $state<IntersectedGameRow | null>(null);
+  let copiedLink = $state(false);
+  let copyTimer: number | null = null;
 
   let friendsDialogEl = $state<HTMLDialogElement | null>(null);
   let friendsDialogOpen = $state(false);
@@ -67,9 +78,23 @@
     }
   });
 
-  function persistPlayers() {
+  function syncUrlHash(ids: string[]) {
+    if (typeof window === 'undefined' || !window.history?.replaceState) return;
     try {
-      const ids = players.map((p) => p.steamid);
+      const nextHash = ids.length > 0 ? `#${ids.join(',')}` : '';
+      if (window.location.hash !== nextHash) {
+        const nextUrl = `${window.location.pathname}${window.location.search}${nextHash}`;
+        window.history.replaceState(null, '', nextUrl);
+      }
+    } catch {
+      // Ignore history API errors in restricted contexts
+    }
+  }
+
+  function persistPlayers() {
+    const ids = players.map((p) => p.steamid);
+    syncUrlHash(ids);
+    try {
       const usersObj: Record<string, { name: string; avatar: string; selected: boolean }> = {};
       const privates: Record<string, boolean> = {};
       for (const p of players) {
@@ -156,6 +181,12 @@
     const nextOwned = new Map(ownedByPlayer);
     nextOwned.set(steamid, new Set(parsed.appIds));
     ownedByPlayer = nextOwned;
+
+    if (parsed.playtimes.size > 0) {
+      const nextPt = new Map(playtimeByPlayer);
+      nextPt.set(steamid, parsed.playtimes);
+      playtimeByPlayer = nextPt;
+    }
 
     if (parsed.fallbackNames.size > 0) {
       const nextNames = new Map(fallbackNames);
@@ -281,12 +312,18 @@
     const nextOwned = new Map(ownedByPlayer);
     nextOwned.delete(steamid);
     ownedByPlayer = nextOwned;
+    const nextPt = new Map(playtimeByPlayer);
+    nextPt.delete(steamid);
+    playtimeByPlayer = nextPt;
+    pickedGame = null;
     persistPlayers();
   }
 
   function clearAllPlayers() {
     players = [];
     ownedByPlayer = new Map();
+    playtimeByPlayer = new Map();
+    pickedGame = null;
     persistPlayers();
   }
 
@@ -296,12 +333,49 @@
     flagStates = { ...flagStates, [key]: next };
   }
 
-  function toggleSort(col: 'name' | 'appid' | 'owners') {
+  function toggleSort(col: GamesSortCol) {
     if (sortCol === col) {
       sortDir = sortDir === 'asc' ? 'desc' : 'asc';
     } else {
       sortCol = col;
-      sortDir = col === 'owners' ? 'desc' : 'asc';
+      sortDir = col === 'owners' || col === 'playtime' ? 'desc' : 'asc';
+    }
+  }
+
+  function pickRandomGame() {
+    if (filteredGames.length === 0) {
+      pickedGame = null;
+      return;
+    }
+    if (filteredGames.length === 1) {
+      pickedGame = filteredGames[0];
+      return;
+    }
+    let idx = Math.floor(Math.random() * filteredGames.length);
+    if (pickedGame && filteredGames[idx]?.appid === pickedGame.appid) {
+      idx = (idx + 1) % filteredGames.length;
+    }
+    pickedGame = filteredGames[idx];
+  }
+
+  async function copyShareLink() {
+    if (typeof window === 'undefined' || players.length === 0) return;
+    const ids = players.map((p) => p.steamid);
+    syncUrlHash(ids);
+    const url = `${window.location.origin}${window.location.pathname}#${ids.join(',')}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      copiedLink = true;
+      if (copyTimer !== null) window.clearTimeout(copyTimer);
+      copyTimer = window.setTimeout(() => {
+        copiedLink = false;
+      }, 2000);
+    } catch {
+      getCfg().openTextExportDialog({
+        title: 'Shareable Comparison Link',
+        filename: 'steam-games-link.txt',
+        text: url,
+      });
     }
   }
 
@@ -321,11 +395,13 @@
     computeIntersectedGames({
       selectedPlayers: players,
       ownedByPlayer,
+      playtimeByPlayer,
       metaMap,
       fallbackNames,
       minOwners: minOwnersMode === 'all' ? selectedPlayers.length : customMinOwners,
       query,
       flagStates,
+      playtimeFilter,
       sortCol,
       sortDir,
     }),
@@ -371,10 +447,46 @@
 
   onMount(() => {
     try {
+      const hashIds = parsePlayersHash(window.location.hash);
       const savedIds = JSON.parse(window.localStorage.getItem('ids') || '[]');
       const savedUsers = JSON.parse(window.localStorage.getItem('users') || '{}');
       const savedPrivates = JSON.parse(window.localStorage.getItem('privates') || '{}');
-      if (Array.isArray(savedIds) && savedIds.length > 0) {
+
+      if (hashIds.length > 0) {
+        const numericIds = hashIds.filter((id) => /^\d{15,20}$/.test(id));
+        const vanityIds = hashIds.filter((id) => !/^\d{15,20}$/.test(id));
+        if (numericIds.length > 0) {
+          const restored: SteamPlayerProfile[] = numericIds.map((sid) => {
+            const u = savedUsers?.[sid] || {};
+            return {
+              steamid: sid,
+              name: String(u.name || u.personaname || sid),
+              avatar: String(u.avatar || u.avatarmedium || ''),
+              selected: true,
+              privateProfile: false,
+              loaded: false,
+            };
+          });
+          players = restored;
+          void Promise.all(
+            restored.map(async (p) => {
+              const jobs: Promise<unknown>[] = [];
+              if (!p.avatar || p.name === p.steamid) {
+                jobs.push(resolvePlayerProfile(p.steamid));
+              }
+              jobs.push(fetchOwnedForPlayer(p.steamid));
+              await Promise.all(jobs);
+            }),
+          );
+        }
+        if (vanityIds.length > 0) {
+          void (async () => {
+            for (const vid of vanityIds) {
+              await addPlayerByInput(vid);
+            }
+          })();
+        }
+      } else if (Array.isArray(savedIds) && savedIds.length > 0) {
         const restored: SteamPlayerProfile[] = [];
         for (const id of savedIds) {
           const sid = String(id || '');
@@ -390,6 +502,7 @@
           });
         }
         players = restored;
+        syncUrlHash(restored.map((p) => p.steamid));
         void Promise.all(
           restored.map(async (p) => {
             const jobs: Promise<unknown>[] = [];
@@ -463,6 +576,9 @@
       {/if}
 
       {#if players.length > 0}
+        <button type="button" class="st-btn st-btn-sm" onclick={copyShareLink} title="Copy shareable URL for these players">
+          {copiedLink ? 'Copied!' : 'Share Link'}
+        </button>
         <button type="button" class="st-btn st-btn-sm" onclick={clearAllPlayers}>
           Clear
         </button>
@@ -480,12 +596,51 @@
         {filteredGames.length.toLocaleString()} {filteredGames.length === 1 ? 'game' : 'games'}
       </span>
       {#if filteredGames.length > 0}
+        <button type="button" class="st-btn st-btn-sm st-btn-primary" onclick={pickRandomGame}>
+          Pick Random
+        </button>
         <button type="button" class="st-btn st-btn-sm" onclick={exportFilteredGames}>
           Export List
         </button>
       {/if}
     </div>
   </form>
+
+  {#if pickedGame}
+    <div class="st-alert is-info" role="status" style="margin-top: 8px; margin-bottom: 0; align-items: center;">
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;">
+        <strong>Random Pick:</strong>
+        <a href={pickedGame.storeUrl} target="_blank" rel="noopener noreferrer" style="font-weight: 600;">
+          {pickedGame.name}
+        </a>
+        <span style="font-size: 12px; color: var(--st-text-muted);">
+          (AppID {pickedGame.appid}{#if pickedGame.hasPlaytimeData} &middot; {formatPlaytime(pickedGame.totalPlaytimeMin)} played{/if})
+        </span>
+      </div>
+      <div class="st-deck-group" style="gap: 5px;">
+        <a
+          class="st-btn st-btn-sm st-btn-primary"
+          href={`steam://run/${pickedGame.appid}`}
+          title="Launch in Steam client"
+        >
+          Launch
+        </a>
+        {#if filteredGames.length > 1}
+          <button type="button" class="st-btn st-btn-sm" onclick={pickRandomGame}>
+            Reroll
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="st-btn st-btn-sm"
+          aria-label="Dismiss random pick"
+          onclick={() => { pickedGame = null; }}
+        >
+          &times;
+        </button>
+      </div>
+    </div>
+  {/if}
 
   {#if errorMsg}
     <div class="st-alert is-danger" role="alert" style="margin-top: 8px; margin-bottom: 0;">
@@ -591,6 +746,18 @@
           />
         {/if}
       {/if}
+
+      <label for="st-games-playtime">Playtime:</label>
+      <select
+        id="st-games-playtime"
+        name="playtimeFilter"
+        class="st-select"
+        bind:value={playtimeFilter}
+      >
+        <option value="all">All</option>
+        <option value="unplayed">Unplayed (0h)</option>
+        <option value="played">Played (&gt;0h)</option>
+      </select>
     </div>
 
     <span style="font-size: 11.5px; color: var(--st-text-muted);">
@@ -634,6 +801,12 @@
             </button>
           </th>
           <th class="st-cell-left">Features</th>
+          <th class="st-cell-right" style="width: 90px;" aria-sort={sortCol === 'playtime' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}>
+            <button type="button" class="st-sort-btn" onclick={() => toggleSort('playtime')}>
+              <span>Playtime</span>
+              <span class="st-sort-icon" aria-hidden="true"></span>
+            </button>
+          </th>
           <th class="st-cell-center" style="width: 95px;" aria-sort={sortCol === 'owners' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}>
             <button type="button" class="st-sort-btn" onclick={() => toggleSort('owners')}>
               <span>Owners</span>
@@ -645,7 +818,7 @@
       <tbody>
         {#if filteredGames.length === 0}
           <tr>
-            <td colspan="4" class="st-cell-center" style="padding: 28px 16px; color: var(--st-text-muted);">
+            <td colspan="5" class="st-cell-center" style="padding: 28px 16px; color: var(--st-text-muted);">
               {players.length === 0
                 ? 'No players added yet.'
                 : 'No games match the selected intersection and feature filters.'}
@@ -670,6 +843,9 @@
                     {FLAG_SHORT_MAP.get(flag) || flag}
                   </span>
                 {/each}
+              </td>
+              <td class="st-cell-right" style="color: var(--st-text-muted);">
+                {game.hasPlaytimeData ? formatPlaytime(game.totalPlaytimeMin) : '—'}
               </td>
               <td class="st-cell-center" title={game.ownerNames.join(', ')}>
                 {game.ownerCount}

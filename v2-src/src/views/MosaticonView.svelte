@@ -604,10 +604,10 @@
       if (mapped.length > 0) {
         await resolveAndSetPalette(mapped);
       } else {
-        errorMsg = 'No owned emoticons returned — try Import from Steam (No Captcha).';
+        errorMsg = 'No owned emoticons returned — try Manual import.';
       }
     } catch {
-      errorMsg = 'Could not fetch owned emoticons — try Import from Steam (No Captcha).';
+      errorMsg = 'Could not fetch owned emoticons — try Manual import.';
     } finally {
       fetchingEmotes = false;
     }

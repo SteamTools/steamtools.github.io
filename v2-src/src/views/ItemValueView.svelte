@@ -319,7 +319,7 @@
     } else {
       isLoading = false;
       showImportCta = true;
-      statusMsg = 'Verification required, or use Import from Steam.';
+      statusMsg = 'Verification required, or use Manual import.';
       return;
     }
 
@@ -362,13 +362,13 @@
           retries += 1;
           const baseSec = retryAfterSec || Math.pow(2, attempt);
           const delayMs = Math.min(30000, Math.round(baseSec * 1000 + Math.random() * 400));
-          statusMsg = `Steam temporary error — retrying in ${Math.ceil(delayMs / 1000)}s (${retries}/${MAX_AUTO_RETRIES})... Or click Import from Steam.`;
+          statusMsg = `Steam temporary error — retrying in ${Math.ceil(delayMs / 1000)}s (${retries}/${MAX_AUTO_RETRIES})... Or click Manual import.`;
           retryTimer = window.setTimeout(() => void fetchItems(user, appid, huge, skipClientPrice), delayMs);
           return;
         }
         statusMsg = `Failed: ${data.reason || errCode || 'Request could not complete.'}`;
         if (retryAfterSec) {
-          statusMsg += ` Retry after ${retryAfterSec}s, or use Import from Steam.`;
+          statusMsg += ` Retry after ${retryAfterSec}s, or use Manual import.`;
         }
         trackEvent('fetch_err', { app: 'itemvalue', a: appid, b: errCode || 'api_fail' });
         try {
@@ -408,7 +408,7 @@
           }
           isLoading = false;
           showImportCta = true;
-          statusMsg = 'Failed to load prices from CDN — try Import from Steam.';
+          statusMsg = 'Failed to load prices from CDN — try Manual import.';
           trackEvent('fetch_err', { app: 'itemvalue', a: appid, b: 'cdn_price_err' });
         }
         return;
@@ -462,7 +462,7 @@
         if (!usedTurnstile) {
           resetTurnstileWidget();
         }
-        statusMsg = 'Verification expired or failed. Complete Turnstile again or use Import from Steam.';
+        statusMsg = 'Verification expired or failed. Complete Turnstile again or use Manual import.';
         showImportCta = true;
         trackEvent('fetch_err', { app: 'itemvalue', a: appid, b: errCode || 'captcha_fail' });
         return;
@@ -481,7 +481,7 @@
         showImportCta = true;
         statusMsg = errReason
           ? String(errReason)
-          : 'This inventory has over 20,000 items — use Import from Steam to load and price it locally.';
+          : 'This inventory has over 20,000 items — use Manual import to load and price it locally.';
         trackEvent('fetch_err', { app: 'itemvalue', a: appid, b: 'huge_inventory' });
         return;
       }
@@ -491,7 +491,7 @@
         showImportCta = true;
         statusMsg = errReason
           ? String(errReason)
-          : 'Steam inventory is private or unavailable — check privacy settings or use Import from Steam.';
+          : 'Steam inventory is private or unavailable — check privacy settings or use Manual import.';
         trackEvent('fetch_err', { app: 'itemvalue', a: appid, b: 'private' });
         try {
           window.localStorage.removeItem('lastUser');
@@ -508,11 +508,11 @@
           retries += 1;
           const baseSec = retryAfterSec || Math.pow(2, attempt);
           const delayMs = Math.min(30000, Math.round(baseSec * 1000 + Math.random() * 400));
-          statusMsg = `Rate limited by Steam — retrying in ${Math.ceil(delayMs / 1000)}s (${retries}/${MAX_AUTO_RETRIES})... Or click Import from Steam.`;
+          statusMsg = `Rate limited by Steam — retrying in ${Math.ceil(delayMs / 1000)}s (${retries}/${MAX_AUTO_RETRIES})... Or click Manual import.`;
           retryTimer = window.setTimeout(() => void fetchItems(user, appid, huge, skipClientPrice), delayMs);
           return;
         }
-        statusMsg = `Rate limited by Steam${retryAfterSec ? ` (retry after ${retryAfterSec}s)` : ''} — use Import from Steam for instant results.`;
+        statusMsg = `Rate limited by Steam${retryAfterSec ? ` (retry after ${retryAfterSec}s)` : ''} — use Manual import for instant results.`;
         trackEvent('fetch_err', { app: 'itemvalue', a: appid, b: 'rate_limited' });
         return;
       }
@@ -522,7 +522,7 @@
         retries += 1;
         const baseSec = retryAfterSec || Math.pow(2, attempt);
         const delayMs = Math.min(30000, Math.round(baseSec * 1000 + Math.random() * 400));
-        statusMsg = `Steam temporary error — retrying in ${Math.ceil(delayMs / 1000)}s (${retries}/${MAX_AUTO_RETRIES})... Or click Import from Steam.`;
+        statusMsg = `Steam temporary error — retrying in ${Math.ceil(delayMs / 1000)}s (${retries}/${MAX_AUTO_RETRIES})... Or click Manual import.`;
         retryTimer = window.setTimeout(() => void fetchItems(user, appid, huge, skipClientPrice), delayMs);
         return;
       }

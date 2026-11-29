@@ -256,10 +256,10 @@
         ownedMode = 'owned';
         ownedStatus = `Loaded ${ownedSet.size.toLocaleString()} owned backgrounds.`;
       } else {
-        ownedStatus = 'No owned backgrounds returned — try Import from Steam.';
+        ownedStatus = 'No owned backgrounds returned — try Manual import.';
       }
     } catch {
-      ownedStatus = 'Could not fetch automatically — try Import from Steam.';
+      ownedStatus = 'Could not fetch automatically — try Manual import.';
     } finally {
       fetchingOwned = false;
     }

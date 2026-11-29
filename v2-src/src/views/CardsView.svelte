@@ -253,7 +253,7 @@
       if (!data || !data.success) {
         const sMsg = data?.reason ? String(data.reason) : 'Unable to load profile.';
         const extra = data?.help === 2 ? ' Try pasting your full Steam profile URL.' : '';
-        userStatus = `${sMsg}${extra} Or use Import from Steam.`;
+        userStatus = `${sMsg}${extra} Or use Manual import.`;
         userData = { games: 1, cards: 1, badges: 1 };
         return;
       }
@@ -290,8 +290,8 @@
 
       if (data.cards === null) {
         userStatus = data.huge
-          ? 'Inventory has >20,000 items (games & badges loaded) — use Import from Steam for cards.'
-          : 'Inventory unavailable/private — use Import from Steam.';
+          ? 'Inventory has >20,000 items (games & badges loaded) — use Manual import for cards.'
+          : 'Inventory unavailable/private — use Manual import.';
       }
 
       userLoaded = true;
@@ -302,7 +302,7 @@
       if (errData?.help === 2) {
         msg += ' Try pasting your full Steam profile URL.';
       }
-      userStatus = `${msg} Or use Import from Steam.`;
+      userStatus = `${msg} Or use Manual import.`;
       userData = { games: 0, cards: 0, badges: 0 };
     }
   }
@@ -519,7 +519,7 @@
         getCfg().attachSteamIdPasteGuard(steamIdInputEl, {
           onJsonPaste: (text) => openInventoryImporter(text),
           onOversizedPaste: () => {
-            userStatus = 'Pasted text is too long for a SteamID — use Import from Steam instead.';
+            userStatus = 'Pasted text is too long for a SteamID — use Manual import instead.';
           },
         });
       } catch {

@@ -244,10 +244,10 @@
         ownedMode = 'owned';
         ownedStatus = `Loaded ${ownedSet.size.toLocaleString()} owned emoticons.`;
       } else {
-        ownedStatus = 'No owned emoticons returned — try Import from Steam.';
+        ownedStatus = 'No owned emoticons returned — try Manual import.';
       }
     } catch {
-      ownedStatus = 'Could not fetch automatically — opening or try Import from Steam.';
+      ownedStatus = 'Could not fetch automatically — try Manual import.';
     } finally {
       fetchingOwned = false;
     }

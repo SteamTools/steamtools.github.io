@@ -50,7 +50,9 @@ import {
   computeIntersectedGames,
   decodeGameDataIntoMap,
   extractSteamIdentifier,
+  formatPlaytime,
   parseOwnedAppsPayload,
+  parsePlayersHash,
 } from '../v2-src/src/lib/games-logic.ts';
 import {
   decodeBase64ToBytes42,
@@ -394,6 +396,69 @@ test('games-logic decodes v2 bitmasks, computes intersection, and filters tri-st
   });
   assert.equal(rows.length, 1);
   assert.equal(rows[0].appid, '620');
+
+  // URL hash parsing & playtime formatting/filtering/sorting
+  assert.deepEqual(
+    parsePlayersHash('#76561197960287930,gabelogannewell,76561197960287930'),
+    ['76561197960287930', 'gabelogannewell'],
+  );
+  assert.equal(formatPlaytime(0), '0h');
+  assert.equal(formatPlaytime(45), '45m');
+  assert.equal(formatPlaytime(90), '1.5h');
+  assert.equal(formatPlaytime(720), '12h');
+
+  const ptOwnedA = parseOwnedAppsPayload({
+    games: [
+      { appid: 440, playtime_forever: 0 },
+      { appid: 620, playtime_forever: 120 },
+    ],
+  });
+  const ptOwnedB = parseOwnedAppsPayload({
+    games: [
+      { appid: 440, playtime_forever: 0 },
+      { appid: 620, playtime_forever: 60 },
+    ],
+  });
+  assert.equal(ptOwnedA.playtimes.get('620'), 120);
+  const ptOwnedByPlayer = new Map([
+    ['A', new Set(ptOwnedA.appIds)],
+    ['B', new Set(ptOwnedB.appIds)],
+  ]);
+  const playtimeByPlayer = new Map([
+    ['A', ptOwnedA.playtimes],
+    ['B', ptOwnedB.playtimes],
+  ]);
+
+  const unplayedRows = computeIntersectedGames({
+    selectedPlayers: players,
+    ownedByPlayer: ptOwnedByPlayer,
+    playtimeByPlayer,
+    metaMap,
+    fallbackNames: new Map(),
+    minOwners: 2,
+    query: '',
+    flagStates: {},
+    playtimeFilter: 'unplayed',
+    sortCol: 'name',
+    sortDir: 'asc',
+  });
+  assert.deepEqual(unplayedRows.map((r) => r.appid), ['440']);
+
+  const sortedByPlaytime = computeIntersectedGames({
+    selectedPlayers: players,
+    ownedByPlayer: ptOwnedByPlayer,
+    playtimeByPlayer,
+    metaMap,
+    fallbackNames: new Map(),
+    minOwners: 2,
+    query: '',
+    flagStates: {},
+    playtimeFilter: 'all',
+    sortCol: 'playtime',
+    sortDir: 'desc',
+  });
+  assert.deepEqual(sortedByPlaytime.map((r) => r.appid), ['620', '440']);
+  assert.equal(sortedByPlaytime[0].totalPlaytimeMin, 180);
 });
 
 test('mosaticon-logic encodes colors, matches blocks via KdTree, draws, flips, and roundtrips text', () => {

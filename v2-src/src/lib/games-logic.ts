@@ -1,4 +1,6 @@
 export type FlagFilterState = 0 | 1 | -1; // 0: off, 1: include, -1: exclude
+export type PlaytimeFilterMode = 'all' | 'unplayed' | 'played';
+export type GamesSortCol = 'name' | 'appid' | 'owners' | 'playtime';
 
 export interface GameFlagDef {
   key: string;
@@ -43,7 +45,32 @@ export interface IntersectedGameRow {
   flags: string[];
   ownerCount: number;
   ownerNames: string[];
+  totalPlaytimeMin: number;
+  hasPlaytimeData: boolean;
   storeUrl: string;
+}
+
+export function parsePlayersHash(hash: string): string[] {
+  const clean = String(hash || '').replace(/^#/, '').trim();
+  if (!clean) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const part of clean.split(',')) {
+    const id = extractSteamIdentifier(part);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+export function formatPlaytime(minutes: number): string {
+  const m = Math.max(0, Math.round(Number(minutes) || 0));
+  if (m === 0) return '0h';
+  if (m < 60) return `${m}m`;
+  const hours = m / 60;
+  if (hours < 10) return `${hours.toFixed(1)}h`;
+  return `${Math.round(hours).toLocaleString()}h`;
 }
 
 export function extractSteamIdentifier(raw: string): string {
@@ -97,9 +124,15 @@ export function decodeGameDataIntoMap(
 
 export function parseOwnedAppsPayload(
   payload: any,
-): { appIds: string[]; fallbackNames: Map<string, string>; isPrivate: boolean } {
+): {
+  appIds: string[];
+  fallbackNames: Map<string, string>;
+  playtimes: Map<string, number>;
+  isPrivate: boolean;
+} {
   const isPrivate = Boolean(payload?.private || payload?.response?.private);
   const fallbackNames = new Map<string, string>();
+  const playtimes = new Map<string, number>();
   const appIdSet = new Set<string>();
 
   const gamesArr = Array.isArray(payload?.games)
@@ -112,6 +145,10 @@ export function parseOwnedAppsPayload(
         appIdSet.add(id);
         if (typeof entry.name === 'string' && entry.name) {
           fallbackNames.set(id, entry.name);
+        }
+        const pt = Number(entry.playtime_forever);
+        if (Number.isFinite(pt) && pt >= 0) {
+          playtimes.set(id, Math.round(pt));
         }
       }
     } else {
@@ -127,34 +164,44 @@ export function parseOwnedAppsPayload(
       appIdSet.add(appid);
       if (typeof info === 'string' && info) {
         fallbackNames.set(appid, info);
-      } else if (info && typeof info === 'object' && typeof (info as any).name === 'string') {
-        fallbackNames.set(appid, String((info as any).name));
+      } else if (info && typeof info === 'object') {
+        if (typeof (info as any).name === 'string') {
+          fallbackNames.set(appid, String((info as any).name));
+        }
+        const pt = Number((info as any).playtime_forever);
+        if (Number.isFinite(pt) && pt >= 0) {
+          playtimes.set(appid, Math.round(pt));
+        }
       }
     }
   }
 
-  return { appIds: Array.from(appIdSet), fallbackNames, isPrivate };
+  return { appIds: Array.from(appIdSet), fallbackNames, playtimes, isPrivate };
 }
 
 export function computeIntersectedGames(opts: {
   selectedPlayers: SteamPlayerProfile[];
   ownedByPlayer: Map<string, Set<string>>;
+  playtimeByPlayer?: Map<string, Map<string, number>>;
   metaMap: Map<string, GameMetaRecord>;
   fallbackNames: Map<string, string>;
   minOwners: number;
   query: string;
   flagStates: Record<string, FlagFilterState>;
-  sortCol: 'name' | 'appid' | 'owners';
+  playtimeFilter?: PlaytimeFilterMode;
+  sortCol: GamesSortCol;
   sortDir: 'asc' | 'desc';
 }): IntersectedGameRow[] {
   const {
     selectedPlayers,
     ownedByPlayer,
+    playtimeByPlayer,
     metaMap,
     fallbackNames,
     minOwners,
     query,
     flagStates,
+    playtimeFilter = 'all',
     sortCol,
     sortDir,
   } = opts;
@@ -165,19 +212,24 @@ export function computeIntersectedGames(opts: {
   if (activePlayers.length === 0) return [];
 
   const requiredCount = Math.max(1, Math.min(activePlayers.length, minOwners || activePlayers.length));
-  const counts = new Map<string, { count: number; names: string[] }>();
+  const counts = new Map<string, { count: number; names: string[]; totalPlaytimeMin: number; hasPlaytimeData: boolean }>();
 
   for (const player of activePlayers) {
     const appSet = ownedByPlayer.get(player.steamid);
     if (!appSet) continue;
+    const ptMap = playtimeByPlayer?.get(player.steamid);
     for (const appid of appSet) {
       let bucket = counts.get(appid);
       if (!bucket) {
-        bucket = { count: 0, names: [] };
+        bucket = { count: 0, names: [], totalPlaytimeMin: 0, hasPlaytimeData: false };
         counts.set(appid, bucket);
       }
       bucket.count += 1;
       bucket.names.push(player.name);
+      if (ptMap && ptMap.has(appid)) {
+        bucket.totalPlaytimeMin += ptMap.get(appid) || 0;
+        bucket.hasPlaytimeData = true;
+      }
     }
   }
 
@@ -192,6 +244,9 @@ export function computeIntersectedGames(opts: {
   const rows: IntersectedGameRow[] = [];
   for (const [appid, bucket] of counts.entries()) {
     if (bucket.count < requiredCount) continue;
+    if (playtimeFilter === 'unplayed' && bucket.totalPlaytimeMin > 0) continue;
+    if (playtimeFilter === 'played' && bucket.totalPlaytimeMin <= 0) continue;
+
     const meta = metaMap.get(appid);
     const name = meta?.name || fallbackNames.get(appid) || `App ${appid}`;
     if (q && !name.toLowerCase().includes(q) && !appid.includes(q)) continue;
@@ -224,6 +279,8 @@ export function computeIntersectedGames(opts: {
       flags: meta?.flags || [],
       ownerCount: bucket.count,
       ownerNames: bucket.names,
+      totalPlaytimeMin: bucket.totalPlaytimeMin,
+      hasPlaytimeData: bucket.hasPlaytimeData,
       storeUrl: `https://store.steampowered.com/app/${appid}/`,
     });
   }
@@ -235,6 +292,10 @@ export function computeIntersectedGames(opts: {
     }
     if (sortCol === 'owners') {
       const diff = (a.ownerCount - b.ownerCount) * dir;
+      if (diff !== 0) return diff;
+    }
+    if (sortCol === 'playtime') {
+      const diff = (a.totalPlaytimeMin - b.totalPlaytimeMin) * dir;
       if (diff !== 0) return diff;
     }
     const an = a.name.toLowerCase();
