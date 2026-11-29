@@ -11,7 +11,6 @@
     games: () => import('./views/GamesView.svelte'),
     mosaticon: () => import('./views/MosaticonView.svelte'),
     itemvalue: () => import('./views/ItemValueView.svelte'),
-    badges: () => import('./views/BadgesView.svelte'),
   };
 
   let activeLoader = $derived(viewLoaders[routerStore.currentRoute] || viewLoaders.hub);

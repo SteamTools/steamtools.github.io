@@ -5,8 +5,7 @@ export type RouteId =
   | 'backgrounds'
   | 'games'
   | 'mosaticon'
-  | 'itemvalue'
-  | 'badges';
+  | 'itemvalue';
 
 export const ALL_ROUTES: RouteId[] = [
   'hub',
@@ -16,7 +15,6 @@ export const ALL_ROUTES: RouteId[] = [
   'games',
   'mosaticon',
   'itemvalue',
-  'badges',
 ];
 
 export const ROUTE_PATHS: Record<RouteId, string> = {
@@ -27,7 +25,6 @@ export const ROUTE_PATHS: Record<RouteId, string> = {
   games: '/games/',
   mosaticon: '/mosaticon/',
   itemvalue: '/itemvalue/',
-  badges: '/badges/',
 };
 
 export const ROUTE_TITLES: Record<RouteId, string> = {
@@ -38,7 +35,6 @@ export const ROUTE_TITLES: Record<RouteId, string> = {
   games: 'Steam Game Filter — steam.tools',
   mosaticon: 'Mosaticon — steam.tools',
   itemvalue: 'Item Value Sorter — steam.tools',
-  badges: 'Steam Level & Badge Cost Calculator (Preview) — steam.tools',
 };
 
 export const V1_PATHS: Record<RouteId, string> = {
@@ -49,7 +45,6 @@ export const V1_PATHS: Record<RouteId, string> = {
   games: '/v1/games/',
   mosaticon: '/v1/mosaticon/',
   itemvalue: '/v1/itemvalue/',
-  badges: '/v1/cards/',
 };
 
 export function parseRouteFromPathname(pathname: string, fallback: RouteId = 'hub'): RouteId {
@@ -60,7 +55,6 @@ export function parseRouteFromPathname(pathname: string, fallback: RouteId = 'hu
   if (clean === '/games' || clean === '/games/index.html') return 'games';
   if (clean === '/mosaticon' || clean === '/mosaticon/index.html') return 'mosaticon';
   if (clean === '/itemvalue' || clean === '/itemvalue/index.html') return 'itemvalue';
-  if (clean === '/badges' || clean === '/badges/index.html') return 'badges';
   if (clean === '/' || clean === '/index.html') return 'hub';
   return fallback;
 }

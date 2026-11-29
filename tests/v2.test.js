@@ -47,12 +47,6 @@ import {
   resolveBgLightboxImageUrl,
 } from '../v2-src/src/lib/gallery-logic.ts';
 import {
-  computeLevelCraftPlan,
-  computeLevelMilestones,
-  levelFromXp,
-  xpForLevel,
-} from '../v2-src/src/lib/badges-logic.ts';
-import {
   computeIntersectedGames,
   decodeGameDataIntoMap,
   extractSteamIdentifier,
@@ -912,52 +906,7 @@ test('Sentry beforeSend filter drops ad/extension/translate noise while keeping 
   assert.equal(shouldDropSentryEvent({ type: 'transaction' }), false);
 });
 
-test('badges-logic computes exact Steam XP curve, greedy craft plan, and milestones', () => {
-  assert.equal(xpForLevel(0), 0);
-  assert.equal(xpForLevel(10), 1000);
-  assert.equal(xpForLevel(20), 3000);
-  assert.equal(xpForLevel(50), 15000);
-  assert.equal(xpForLevel(100), 55000);
-  for (const lvl of [0, 1, 9, 10, 11, 20, 35, 50, 100, 250]) {
-    assert.equal(levelFromXp(xpForLevel(lvl)), lvl);
-  }
-
-  const fakeSets = [
-    { appid: '10', appidNum: 10, game: 'Cheap A', baseGame: 'Cheap A', foil: false, count: 5, price_set: 0.20, qty_avg: 50, badge_lvl: 0 },
-    { appid: '20', appidNum: 20, game: 'Cheap B', baseGame: 'Cheap B', foil: false, count: 6, price_set: 0.30, qty_avg: 40, badge_lvl: 0 },
-    { appid: '30', appidNum: 30, game: 'Cheap C', baseGame: 'Cheap C', foil: false, count: 5, price_set: 0.40, qty_avg: 30, badge_lvl: 0 },
-    { appid: '40', appidNum: 40, game: 'Foil Z', baseGame: 'Foil Z', foil: true, count: 5, price_set: 0.15, qty_avg: 30, badge_lvl: 0 },
-  ];
-
-  // Level 0 -> 10 requires 1000 XP = 10 sets. With Cheap A already at Lv 2 (3 left),
-  // it should buy 3x Cheap A ($0.60) + 5x Cheap B ($1.50) + 2x Cheap C ($0.80) = $2.90.
-  const plan = computeLevelCraftPlan(fakeSets, {
-    currentLevel: 0,
-    targetLevel: 10,
-    mode: 'normal',
-    minQty: 10,
-    ownedBadges: new Map([['10:n', 2]]),
-  });
-  assert.equal(plan.setsNeeded, 10);
-  assert.equal(plan.setsFulfilled, 10);
-  assert.equal(plan.rows.length, 3);
-  assert.equal(plan.rows[0].craftsToBuy, 3);
-  assert.equal(plan.rows[1].craftsToBuy, 5);
-  assert.equal(plan.rows[2].craftsToBuy, 2);
-  assert.ok(Math.abs(plan.totalCost - 2.9) < 1e-9);
-
-  const milestones = computeLevelMilestones(fakeSets, {
-    mode: 'normal',
-    minQty: 10,
-    milestones: [10, 20],
-  });
-  assert.equal(milestones[0].level, 10);
-  assert.equal(milestones[0].achievable, true);
-  assert.equal(milestones[1].level, 20);
-  assert.equal(milestones[1].achievable, false);
-});
-
-test('public root HTML pages include OpenGraph, canonical, JSON-LD, and hidden /badges/ stays noindex', () => {
+test('public root HTML pages include OpenGraph, canonical, and JSON-LD', () => {
   for (const rel of ['index.html', 'itemvalue/index.html', 'cards/index.html', 'games/index.html']) {
     const html = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
     assert.ok(html.includes('property="og:title"'), `${rel} missing og:title`);
@@ -965,6 +914,4 @@ test('public root HTML pages include OpenGraph, canonical, JSON-LD, and hidden /
     assert.ok(html.includes('rel="canonical"'), `${rel} missing canonical`);
     assert.ok(html.includes('application/ld+json'), `${rel} missing JSON-LD`);
   }
-  const badgesHtml = fs.readFileSync(path.join(REPO_ROOT, 'badges/index.html'), 'utf8');
-  assert.ok(badgesHtml.includes('name="robots" content="noindex, nofollow"'), 'badges/index.html must stay noindex');
 });

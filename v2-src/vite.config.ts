@@ -131,7 +131,6 @@ export default defineConfig({
         games: path.resolve(__dirname, 'games/index.html'),
         mosaticon: path.resolve(__dirname, 'mosaticon/index.html'),
         itemvalue: path.resolve(__dirname, 'itemvalue/index.html'),
-        badges: path.resolve(__dirname, 'badges/index.html'),
       },
       output: {
         chunkFileNames(chunkInfo) {
