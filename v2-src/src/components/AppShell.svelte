@@ -6,6 +6,7 @@
   import { routerStore, type RouteId } from '../lib/router.svelte.ts';
   import { syncSentryContext } from '../lib/diag-bridge.ts';
   import { themeStore } from '../lib/theme.svelte.ts';
+  import CommandPalette from './CommandPalette.svelte';
 
   let { children }: { children: Snippet } = $props();
 
@@ -298,6 +299,8 @@
             Powered by <a target="_blank" rel="noopener noreferrer" href="https://steampowered.com">Steam</a>
             &middot;
             <a href="/privacy.html">Privacy</a>
+            &middot;
+            <span>Press <kbd class="st-kbd">Ctrl+K</kbd></span>
           </div>
         </div>
         <div class="st-affiliates">
@@ -310,3 +313,5 @@
     {/if}
   </main>
 </div>
+
+<CommandPalette onOpenFeedback={handleOpenFeedback} />

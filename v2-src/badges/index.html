@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+  try {
+    var s = localStorage.getItem("color-scheme");
+    if (s === "light" || s === "dark") document.querySelector('meta[name="color-scheme"]').content = s;
+  } catch (e) {}
+  </script>
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="description" content="Prototype Steam Badge & Level Cost Calculator and Cheapest Sets Leaderboard powered by live steam.tools market prices.">
+  <meta name="author" content="Ehsan Kia">
+  <meta name="referrer" content="no-referrer-when-downgrade">
+  <title>Steam Level & Badge Cost Calculator (Preview) — steam.tools</title>
+
+  <link rel="shortcut icon" href="/favicon.ico">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geo&family=Oswald:wght@300;400;500&display=swap">
+  <link rel="stylesheet" href="/css/steamtools-import.css?v=20261121a">
+</head>
+<body>
+  <div id="app" data-initial-route="badges"></div>
+
+  <script src="/js/steamtools-config.js?v=20261121b"></script>
+  <script src="/js/import-worker.js?v=20261121b"></script>
+  <script src="/js/steamtools-import.js?v=20261121b"></script>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
