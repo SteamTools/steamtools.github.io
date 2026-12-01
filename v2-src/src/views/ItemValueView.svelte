@@ -184,7 +184,6 @@
       },
       'expired-callback': () => {
         turnstileToken = '';
-        trackEvent('turnstile_err', { app: 'itemvalue', a: 'expired' });
         if (hasValidPass) return;
         if (typeof document !== 'undefined' && document.hidden) {
           turnstileNeedsRefresh = true;
