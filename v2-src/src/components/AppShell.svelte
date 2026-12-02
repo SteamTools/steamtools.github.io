@@ -37,6 +37,9 @@
     try {
       const { openSentryFeedback } = await import('../lib/feedback-modal.ts');
       await openSentryFeedback();
+    } catch (err) {
+      console.warn('[st] feedback modal unavailable:', err);
+      window.location.href = 'mailto:contact@steam.tools?subject=steam.tools%20Feedback';
     } finally {
       feedbackLoading = false;
     }

@@ -134,7 +134,7 @@ export default defineConfig({
       },
       output: {
         chunkFileNames(chunkInfo) {
-          const safeName = (chunkInfo.name || 'chunk').replace(/sentry/gi, 'diag');
+          const safeName = (chunkInfo.name || 'chunk').replace(/sentry|feedback/gi, 'diag');
           return `assets/${safeName}-[hash].js`;
         },
       },
