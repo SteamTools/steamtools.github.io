@@ -27,6 +27,15 @@
   {:catch err}
     <div class="st-alert is-danger" role="alert">
       <span>Failed to load view: {err?.message || 'Unknown error'}</span>
+      <button
+        type="button"
+        class="st-btn st-btn-sm"
+        onclick={() => {
+          if (typeof window !== 'undefined') window.location.reload();
+        }}
+      >
+        Reload page
+      </button>
     </div>
   {/await}
 </AppShell>

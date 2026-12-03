@@ -27,6 +27,9 @@ export interface SentryHintLike {
 const FETCH_ERROR_HOST_RE =
   /^(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.)\s*\(([^)]+)\)\s*$/i;
 
+const FRAMELESS_TRANSIENT_LOAD_RE =
+  /^(?:Load failed|Importing a module script failed\.?|Failed to fetch dynamically imported module(?::.*)?|error loading dynamically imported module(?::.*)?)$/i;
+
 const SENTRY_INTERNAL_FILENAME_RE =
   /(?:\/(?:v2\/)?assets\/diag-client-[^/?#]+\.js(?:[?#]|$)|node_modules\/@sentry\/)/i;
 
@@ -118,6 +121,16 @@ export function shouldDropSentryEvent(event: SentryEventLike, hint?: SentryHintL
   }
 
   if (allFrames.length > 0 && !allFrames.some(isFirstPartyAppFrame)) {
+    return true;
+  }
+
+  // 3. Drop frameless transient Safari/WebKit network & stale-chunk module load errors.
+  if (
+    allFrames.length === 0 &&
+    exceptions.every(
+      (ex) => typeof ex?.value === 'string' && FRAMELESS_TRANSIENT_LOAD_RE.test(ex.value.trim()),
+    )
+  ) {
     return true;
   }
 

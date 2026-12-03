@@ -468,14 +468,26 @@
             };
           });
           players = restored;
-          void Promise.all(
+          void Promise.allSettled(
             restored.map(async (p) => {
               const jobs: Promise<unknown>[] = [];
               if (!p.avatar || p.name === p.steamid) {
                 jobs.push(resolvePlayerProfile(p.steamid));
               }
-              jobs.push(fetchOwnedForPlayer(p.steamid));
-              await Promise.all(jobs);
+              jobs.push(
+                fetchOwnedForPlayer(p.steamid).catch((err: any) => {
+                  players = players.map((cur) =>
+                    cur.steamid === p.steamid ? { ...cur, loaded: true } : cur,
+                  );
+                  if (!errorMsg) {
+                    errorMsg =
+                      err?.data?.error ||
+                      err?.message ||
+                      `Failed to load game library for "${p.name}".`;
+                  }
+                }),
+              );
+              await Promise.allSettled(jobs);
             }),
           );
         }
@@ -503,16 +515,28 @@
         }
         players = restored;
         syncUrlHash(restored.map((p) => p.steamid));
-        void Promise.all(
+        void Promise.allSettled(
           restored.map(async (p) => {
             const jobs: Promise<unknown>[] = [];
             if (!p.avatar || p.name === p.steamid) {
               jobs.push(resolvePlayerProfile(p.steamid));
             }
             if (!p.privateProfile) {
-              jobs.push(fetchOwnedForPlayer(p.steamid));
+              jobs.push(
+                fetchOwnedForPlayer(p.steamid).catch((err: any) => {
+                  players = players.map((cur) =>
+                    cur.steamid === p.steamid ? { ...cur, loaded: true } : cur,
+                  );
+                  if (!errorMsg) {
+                    errorMsg =
+                      err?.data?.error ||
+                      err?.message ||
+                      `Failed to load game library for "${p.name}".`;
+                  }
+                }),
+              );
             }
-            await Promise.all(jobs);
+            await Promise.allSettled(jobs);
           }),
         );
       }

@@ -5,6 +5,23 @@ import { routerStore, type RouteId } from './lib/router.svelte.ts';
 import { shouldSendToSentry } from './lib/diag-bridge.ts';
 import './styles/app.css';
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    try {
+      const key = 'st_v2_preload_reload_ts';
+      const now = Date.now();
+      const last = Number(window.sessionStorage.getItem(key) || '0');
+      if (now - last > 30_000) {
+        window.sessionStorage.setItem(key, String(now));
+        window.location.reload();
+      }
+    } catch {
+      window.location.reload();
+    }
+  });
+}
+
 if (typeof HTMLElement !== 'undefined' && !Object.hasOwn(HTMLElement.prototype, 'popover')) {
   void import('@oddbird/popover-polyfill');
 }

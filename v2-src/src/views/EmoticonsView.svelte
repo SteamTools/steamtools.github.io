@@ -27,7 +27,8 @@
   const PAGE_STEP_LG = 160;
   const PAGE_STEP_SM = 320;
 
-  let allItems = $state<GalleryItem[]>([]);
+  let allItems = $state.raw<GalleryItem[]>([]);
+  let randomVersion = $state(0);
   let isLoading = $state(true);
   let loadError = $state('');
 
@@ -49,7 +50,7 @@
   let showDates = $state(false);
   let showSliders = $state(true);
 
-  let ownedSet = $state<Set<string>>(new Set());
+  let ownedSet = $state.raw<Set<string>>(new Set());
   let authSteamId = $state<string | null>(null);
   let importSteamId = $state('');
   let ownedStatus = $state('');
@@ -141,6 +142,7 @@
   function handleSelectOrder(key: GalleryOrderKey) {
     if (key === 'random') {
       rerollRandomRanks(allItems);
+      randomVersion += 1;
       order = 'random';
       reversed = false;
       resetPagination();
@@ -273,8 +275,9 @@
     authSteamId = null;
   }
 
-  let filteredItems = $derived.by(() =>
-    filterAndSortGallery(allItems, {
+  let filteredItems = $derived.by(() => {
+    void randomVersion;
+    return filterAndSortGallery(allItems, {
       query,
       hueMin,
       hueMax,
@@ -288,8 +291,8 @@
       ownedSet,
       order,
       reversed,
-    }),
-  );
+    });
+  });
 
   let visibleItems = $derived(filteredItems.slice(0, visibleLimit));
 
