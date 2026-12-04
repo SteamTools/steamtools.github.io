@@ -13,16 +13,27 @@
     itemvalue: () => import('./views/ItemValueView.svelte'),
   };
 
-  let activeLoader = $derived(viewLoaders[routerStore.currentRoute] || viewLoaders.hub);
+  async function loadView(
+    loader: () => Promise<{ default?: Component } | undefined>,
+  ): Promise<Component> {
+    const mod = await loader();
+    if (!mod?.default) {
+      throw new Error('View module unavailable (stale build or interrupted load)');
+    }
+    return mod.default;
+  }
+
+  let activeViewPromise = $derived(
+    loadView(viewLoaders[routerStore.currentRoute] || viewLoaders.hub),
+  );
 </script>
 
 <AppShell>
-  {#await activeLoader()}
+  {#await activeViewPromise}
     <div class="st-panel" style="text-align: center; padding: 36px 16px; color: var(--st-text-muted);">
       Loading view...
     </div>
-  {:then mod}
-    {@const ActiveView = mod.default}
+  {:then ActiveView}
     <ActiveView />
   {:catch err}
     <div class="st-alert is-danger" role="alert">

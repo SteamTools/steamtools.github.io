@@ -7,16 +7,17 @@ import './styles/app.css';
 
 if (typeof window !== 'undefined') {
   window.addEventListener('vite:preloadError', (event) => {
-    event.preventDefault();
     try {
       const key = 'st_v2_preload_reload_ts';
       const now = Date.now();
       const last = Number(window.sessionStorage.getItem(key) || '0');
       if (now - last > 30_000) {
+        event.preventDefault();
         window.sessionStorage.setItem(key, String(now));
         window.location.reload();
       }
     } catch {
+      event.preventDefault();
       window.location.reload();
     }
   });
