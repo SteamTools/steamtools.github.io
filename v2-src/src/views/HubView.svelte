@@ -55,6 +55,13 @@
       color: '#B8658D',
       v2Route: 'games',
     },
+    {
+      title: 'Showcase Cropper',
+      description: 'Crop any Steam background into seamless Artwork, Featured, Workshop, or Screenshot showcases with live profile preview.',
+      href: '/showcase/',
+      color: '#E5954A',
+      v2Route: 'showcase',
+    },
   ];
 
   let lastSyncText = $state<string>('');

@@ -47,6 +47,15 @@ import {
   resolveBgLightboxImageUrl,
 } from '../v2-src/src/lib/gallery-logic.ts';
 import {
+  buildCorsBgProxyUrl,
+  buildStoreZip,
+  computeSliceRects,
+  crc32,
+  matchSteamProfileTheme,
+  rankColorMatchedEmotes,
+  rgbToSteamHls,
+} from '../v2-src/src/lib/showcase-logic.ts';
+import {
   computeIntersectedGames,
   decodeGameDataIntoMap,
   extractSteamIdentifier,
@@ -665,8 +674,8 @@ test('built root HTML entrypoints & assets preserve theme FOUC guard, indexabili
     .reduce((acc, f) => acc + fs.statSync(path.join(assetDir, f)).size, 0);
 
   assert.ok(
-    nonSentryJsBytes > 0 && nonSentryJsBytes < 300_000,
-    `Expected compact app JS assets <300KB, got ${nonSentryJsBytes}`,
+    nonSentryJsBytes > 0 && nonSentryJsBytes < 360_000,
+    `Expected compact app JS assets <360KB, got ${nonSentryJsBytes}`,
   );
   assert.ok(jsBytes > 0 && jsBytes < 550_000, `Expected compact total split JS assets <550KB, got ${jsBytes}`);
   assert.ok(cssBytes > 0 && cssBytes < 80_000, `Expected compact CSS assets <80KB, got ${cssBytes}`);
@@ -907,11 +916,54 @@ test('Sentry beforeSend filter drops ad/extension/translate noise while keeping 
 });
 
 test('public root HTML pages include OpenGraph, canonical, and JSON-LD', () => {
-  for (const rel of ['index.html', 'itemvalue/index.html', 'cards/index.html', 'games/index.html']) {
+  for (const rel of ['index.html', 'itemvalue/index.html', 'cards/index.html', 'games/index.html', 'showcase/index.html']) {
     const html = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
     assert.ok(html.includes('property="og:title"'), `${rel} missing og:title`);
     assert.ok(html.includes('property="og:image" content="https://steam.tools/img/og-card.png"'), `${rel} missing og:image`);
     assert.ok(html.includes('rel="canonical"'), `${rel} missing canonical`);
     assert.ok(html.includes('application/ld+json'), `${rel} missing JSON-LD`);
   }
+});
+
+test('showcase-logic computes exact Steam slice geometry, STORE ZIP, theme matching, and emote ranking', () => {
+  const art = computeSliceRects(1920, 1080, 'artwork', 272, 506);
+  assert.equal(art.profileOffsetX, 472);
+  assert.equal(art.slices.length, 2);
+  assert.equal(art.slices[0].width, 506);
+  assert.equal(art.slices[1].width, 100);
+  assert.equal(art.slices[1].srcX - art.slices[0].srcX, 514); // 506 + 8px gap
+
+  const wk = computeSliceRects(1920, 1080, 'workshop', 272, 360);
+  assert.equal(wk.slices.length, 5);
+
+  const ss = computeSliceRects(1920, 1080, 'screenshot', 272, 440);
+  assert.equal(ss.slices.length, 5);
+
+  const narrow = computeSliceRects(800, 600, 'featured', 100, 300);
+  assert.ok(narrow.warning.includes('narrow'));
+
+  // Standard CRC32 test vector for "123456789" === 0xCBF43926
+  assert.equal(crc32(new TextEncoder().encode('123456789')), 0xcbf43926);
+
+  const zip = buildStoreZip([
+    { name: 'hello.txt', data: new TextEncoder().encode('steam.tools') },
+  ]);
+  const dv = new DataView(zip.buffer);
+  assert.equal(dv.getUint32(0, true), 0x04034b50); // PKZIP local header
+  assert.equal(dv.getUint32(zip.length - 22, true), 0x06054b50); // PKZIP EOCD
+
+  assert.equal(matchSteamProfileTheme([64, 26, 78]).id, 'cosmic');
+  const hls = rgbToSteamHls(255, 0, 0);
+  assert.equal(hls[0], 0);
+  assert.equal(buildCorsBgProxyUrl('abc123'), 'https://emotes.steam.tools/bg/abc123');
+
+  const ranked = rankColorMatchedEmotes(
+    [10, 128, 220],
+    [
+      { name: 'blue', url: '1', hue: 170, brightness: 128, saturation: 220 },
+      { name: 'red', url: '2', hue: 8, brightness: 130, saturation: 215 },
+    ],
+    2,
+  );
+  assert.equal(ranked[0].name, 'red');
 });

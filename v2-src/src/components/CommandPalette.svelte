@@ -166,6 +166,15 @@
         run: () => openRoute('backgrounds'),
       },
       {
+        id: 'nav-showcase',
+        group: 'Tools',
+        label: 'Steam Showcase & Artwork Cropper',
+        hint: '/showcase/',
+        accent: '#E5954A',
+        keywords: 'showcase artwork cropper steam design profile background slice workshop',
+        run: () => openRoute('showcase'),
+      },
+      {
         id: 'nav-games',
         group: 'Tools',
         label: 'Shared Games Filter',

@@ -70,6 +70,7 @@
     { route: 'mosaticon', label: 'Mosaticon', color: 'var(--st-color-mosaticon)' },
     { route: 'emoticons', label: 'Emoticons', color: 'var(--st-color-emotes)' },
     { route: 'backgrounds', label: 'Backgrounds', color: 'var(--st-color-bgs)' },
+    { route: 'showcase', label: 'Showcase', color: '#E5954A' },
     { route: 'games', label: 'Games', color: 'var(--st-color-games)' },
   ];
 

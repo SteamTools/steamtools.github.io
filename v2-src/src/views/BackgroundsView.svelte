@@ -792,6 +792,12 @@
           {/if}
         </div>
         <div class="st-deck-group">
+          <a
+            class="st-btn st-btn-sm"
+            href={`/showcase/#bg=${encodeURIComponent(lightboxItem.url)}`}
+          >
+            Crop in Showcase
+          </a>
           {#if lightboxImgUrl}
             <a
               class="st-btn st-btn-sm"

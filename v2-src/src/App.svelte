@@ -11,6 +11,7 @@
     games: () => import('./views/GamesView.svelte'),
     mosaticon: () => import('./views/MosaticonView.svelte'),
     itemvalue: () => import('./views/ItemValueView.svelte'),
+    showcase: () => import('./views/ShowcaseView.svelte'),
   };
 
   async function loadView(
