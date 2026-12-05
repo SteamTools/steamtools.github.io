@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import {
     computeShardHex64,
     fetchCdnJson,
@@ -8,6 +8,8 @@
   } from '../lib/bridge.ts';
   import { currencyStore } from '../lib/currency.svelte.ts';
   import {
+    normalizeBgOwnedKey,
+    normalizeEmoteOwnedKey,
     normalizeGalleryItems,
     type GalleryItem,
   } from '../lib/gallery-logic.ts';
@@ -18,13 +20,16 @@
     buildUploadGuideText,
     computeAverageRgb,
     computeSliceRects,
+    formatBytes,
     matchSteamProfileTheme,
+    OVERLAY_FONT_PRESETS,
     rankColorMatchedEmotes,
     rgbToSteamHls,
     SHOWCASE_MODES,
     STEAM_PROFILE_GEOMETRY,
     STEAM_PROFILE_THEMES,
     Y_OFFSET_PRESETS,
+    type DividerPattern,
     type ShowcaseModeId,
     type SliceFrameStyle,
     type SliceRect,
@@ -34,10 +39,13 @@
   } from '../lib/showcase-logic.ts';
 
   const BG_IMAGE_SHARD_CACHE = new Map<string, Record<string, string>>();
+  const BG_PAGE_STEP = 48;
 
   // Catalog state (shallow raw arrays to avoid Svelte proxy overhead on 155k items)
   let allBgs = $state.raw<GalleryItem[]>([]);
   let allEmotes = $state.raw<GalleryItem[]>([]);
+  let ownedBgSet = $state<Set<string>>(new Set());
+  let ownedEmoteSet = $state<Set<string>>(new Set());
   let loadingCatalog = $state(true);
   let loadingEmotes = $state(false);
   let emotesLoaded = $state(false);
@@ -45,6 +53,7 @@
   // Active background image state
   let activeBgName = $state('Loading background...');
   let activeBgSlug = $state('');
+  let pendingBgSlug = $state('');
   let activeBgMarketUrl = $state('');
   let activeBgSrc = $state('');
   let activeBgImg = $state.raw<HTMLImageElement | null>(null);
@@ -52,6 +61,8 @@
   let bgHeight = $state(1080);
   let loadingBgImage = $state(false);
   let bgError = $state('');
+  let loadSeq = 0;
+  let activeObjectUrl = '';
 
   // Cropper controls
   let mode = $state<ShowcaseModeId>('artwork');
@@ -69,15 +80,23 @@
     fontSize: 42,
     color: '#ffffff',
     glowColor: '#66c0f4',
+    glowCustom: false,
+    glowLevel: 'subtle',
+    strokeLevel: 'crisp',
+    uppercase: false,
     yPercent: 50,
     xPercent: 50,
-    fontFamily: '"Oswald", "Segoe UI", sans-serif',
+    fontFamily: OVERLAY_FONT_PRESETS[0].stack,
   });
 
   // UI state
   let activeTab = $state<'bg' | 'crop' | 'style' | 'emotes'>('bg');
   let bgSearch = $state('');
-  let bgMood = $state<'all' | 'dark' | 'vibrant' | 'budget'>('all');
+  let bgMood = $state<'all' | 'dark' | 'vibrant' | 'budget' | 'owned'>('all');
+  let bgVisibleLimit = $state(BG_PAGE_STEP);
+  let emoteFilter = $state<'budget' | 'all' | 'owned'>('budget');
+  let emoteOffset = $state(0);
+  let dividerPattern = $state<DividerPattern>('trio');
   let exporting = $state(false);
   let copiedSnippet = $state(false);
   let copiedShare = $state(false);
@@ -85,9 +104,18 @@
   let dragStartY = 0;
   let dragStartOffset = 0;
   let isDragging = $state(false);
+  let isFileDragOver = $state(false);
 
-  let fileInputEl = $state<HTMLInputElement | null>(null);
+  // Live 1:1 preview seam alignment + file-size meter state
+  let frameEl = $state<HTMLDivElement | null>(null);
   let stageCanvasEl = $state<HTMLCanvasElement | null>(null);
+  let fileInputEl = $state<HTMLInputElement | null>(null);
+  let previewBgSize = $state('cover');
+  let previewBgPos = $state('center top');
+  let sliceSizeMap = $state<Record<string, { bytes: number; ext: string }>>({});
+  let sizeTimer: number | null = null;
+  let hashTimer: number | null = null;
+  let resizeObs: ResizeObserver | null = null;
 
   let modeDef = $derived(SHOWCASE_MODES.find((m) => m.id === mode) || SHOWCASE_MODES[0]);
   let activeTheme = $derived(
@@ -95,12 +123,14 @@
       ? recommendedTheme
       : (STEAM_PROFILE_THEMES.find((t) => t.id === selectedThemeId) || recommendedTheme),
   );
+  let effectiveGlowColor = $derived(overlay.glowCustom ? overlay.glowColor : activeTheme.accent);
 
   let geometry = $derived.by(() =>
     computeSliceRects(bgWidth, bgHeight, mode, yOffset, cropHeight),
   );
 
-  let filteredBgs = $derived.by(() => {
+  // Full filtered list (no 48 cap, so match count and Surprise Me use the entire pool!)
+  let allFilteredBgs = $derived.by(() => {
     const q = bgSearch.trim().toLowerCase();
     const out: GalleryItem[] = [];
     for (let i = 0; i < allBgs.length; i += 1) {
@@ -108,19 +138,29 @@
       if (bgMood === 'dark' && b.brightness > 55) continue;
       if (bgMood === 'vibrant' && b.saturation < 120) continue;
       if (bgMood === 'budget' && (!Number.isFinite(b.priceUsd) || b.priceUsd <= 0 || b.priceUsd > 0.15)) continue;
+      if (bgMood === 'owned' && !ownedBgSet.has(b.ownedKey) && !ownedBgSet.has(b.nameLower)) continue;
       if (q && !b.nameLower.includes(q) && !b.gameLower.includes(q) && !b.appid.includes(q)) continue;
       out.push(b);
-      if (out.length >= 48) break;
     }
     return out;
   });
 
+  let visibleBgs = $derived(allFilteredBgs.slice(0, bgVisibleLimit));
+
   let matchedEmotes = $derived.by(() => {
     if (!emotesLoaded || allEmotes.length === 0) return [];
-    return rankColorMatchedEmotes(dominantHls, allEmotes, 16);
+    return rankColorMatchedEmotes(dominantHls, allEmotes, 16, {
+      maxPriceUsd: emoteFilter === 'budget' ? 0.10 : 0,
+      ownedSet: emoteFilter === 'owned' ? ownedEmoteSet : undefined,
+      offset: emoteOffset,
+    });
   });
 
-  let emoteDividerBar = $derived(buildEmoteDividerBar(matchedEmotes, 14));
+  let emoteDivider = $derived(buildEmoteDividerBar(matchedEmotes, 14, dividerPattern));
+
+  function formatGalleryPrice(usd: number): string {
+    return Number.isFinite(usd) && usd > 0 ? currencyStore.formatUsd(usd) : 'N/A';
+  }
 
   function sanitizeFilename(raw: string): string {
     return (
@@ -130,6 +170,33 @@
         .replace(/^-+|-+$/g, '')
         .slice(0, 40) || 'showcase'
     );
+  }
+
+  function getBgFallbackThumbUrl(bg: GalleryItem): string {
+    if (!bg.img) return '';
+    if (bg.img.startsWith('http://') || bg.img.startsWith('https://')) return bg.img;
+    const base = getCfg().STEAM_ECON_BASE.replace(/\/+$/, '');
+    const withImage = base.endsWith('/image') ? base : `${base}/image`;
+    return `${withImage}/${bg.img}/256fx160f`;
+  }
+
+  function updatePreviewBgAlignment() {
+    if (!frameEl || !stageCanvasEl || !activeBgImg) {
+      previewBgSize = 'cover';
+      previewBgPos = 'center top';
+      return;
+    }
+    const cw = stageCanvasEl.clientWidth;
+    if (cw <= 0 || geometry.stageWidth <= 0) return;
+    const scale = cw / geometry.stageWidth;
+    const frameRect = frameEl.getBoundingClientRect();
+    const canvasRect = stageCanvasEl.getBoundingClientRect();
+    const canvasLeft = canvasRect.left - frameRect.left;
+    const canvasTop = canvasRect.top - frameRect.top;
+    const clampedY = Math.min(yOffset, geometry.maxY);
+
+    previewBgSize = `${(bgWidth * scale).toFixed(2)}px auto`;
+    previewBgPos = `${(canvasLeft - geometry.stageXInBg * scale).toFixed(2)}px ${(canvasTop - clampedY * scale).toFixed(2)}px`;
   }
 
   async function resolveBgEconomyHash(bg: GalleryItem): Promise<string> {
@@ -151,13 +218,24 @@
   function extractThemeAndHls(img: HTMLImageElement) {
     try {
       const c = document.createElement('canvas');
-      c.width = 32;
-      c.height = 32;
+      c.width = 48;
+      c.height = 27;
       const ctx = c.getContext('2d');
       if (!ctx) return;
-      ctx.drawImage(img, 0, 0, 32, 32);
-      const rgba = ctx.getImageData(0, 0, 32, 32).data;
-      const avgRgb = computeAverageRgb(rgba);
+      ctx.drawImage(img, 0, 0, 48, 27);
+      const full = ctx.getImageData(0, 0, 48, 27).data;
+      // Sample visible outer side gutters + showcase region rather than obscured center
+      const sampled: number[] = [];
+      for (let y = 0; y < 27; y += 1) {
+        for (let x = 0; x < 48; x += 1) {
+          const isGutter = x < 12 || x >= 36;
+          const isShowcase = x >= 12 && x < 28 && y >= 6 && y < 21;
+          if (!isGutter && !isShowcase) continue;
+          const idx = (y * 48 + x) * 4;
+          sampled.push(full[idx], full[idx + 1], full[idx + 2], full[idx + 3]);
+        }
+      }
+      const avgRgb = computeAverageRgb(new Uint8ClampedArray(sampled));
       recommendedTheme = matchSteamProfileTheme(avgRgb);
       dominantHls = rgbToSteamHls(avgRgb[0], avgRgb[1], avgRgb[2]);
     } catch {
@@ -165,8 +243,16 @@
     }
   }
 
-  async function loadImageIntoStage(srcUrl: string, label: string, slug: string, marketUrl = '') {
+  async function loadImageIntoStage(
+    srcUrl: string,
+    label: string,
+    slug: string,
+    marketUrl = '',
+    isBlob = false,
+  ) {
+    const seq = ++loadSeq;
     loadingBgImage = true;
+    pendingBgSlug = slug;
     bgError = '';
     try {
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -176,6 +262,16 @@
         el.onerror = () => reject(new Error('Failed to load background image via CORS proxy.'));
         el.src = srcUrl;
       });
+      if (seq !== loadSeq) {
+        if (isBlob) URL.revokeObjectURL(srcUrl);
+        return;
+      }
+      if (activeObjectUrl && activeObjectUrl !== srcUrl) {
+        URL.revokeObjectURL(activeObjectUrl);
+        activeObjectUrl = '';
+      }
+      if (isBlob) activeObjectUrl = srcUrl;
+
       activeBgImg = img;
       activeBgSrc = srcUrl;
       activeBgName = label;
@@ -183,54 +279,74 @@
       activeBgMarketUrl = marketUrl;
       bgWidth = img.naturalWidth || 1920;
       bgHeight = img.naturalHeight || 1080;
-      yOffset = Math.min(yOffset, Math.max(0, bgHeight - 120));
-      cropHeight = Math.min(cropHeight, Math.max(120, bgHeight - yOffset));
+
+      // Unified clamp: preserve cropHeight first, then clamp yOffset to bgHeight - cropHeight
+      const nextH = Math.max(STEAM_PROFILE_GEOMETRY.MIN_CROP_HEIGHT, Math.min(bgHeight, cropHeight));
+      cropHeight = nextH;
+      yOffset = Math.max(0, Math.min(Math.max(0, bgHeight - nextH), yOffset));
+
       extractThemeAndHls(img);
+      queueMicrotask(updatePreviewBgAlignment);
     } catch (err: any) {
+      if (seq !== loadSeq) return;
       bgError = err?.message || 'Could not load background image.';
     } finally {
-      loadingBgImage = false;
+      if (seq === loadSeq) {
+        loadingBgImage = false;
+        pendingBgSlug = '';
+      }
     }
   }
 
   async function selectCatalogBg(bg: GalleryItem) {
+    const seq = loadSeq + 1;
+    pendingBgSlug = bg.url;
     loadingBgImage = true;
     bgError = '';
     const hash = await resolveBgEconomyHash(bg);
+    if (seq !== loadSeq + 1 && pendingBgSlug !== bg.url) return;
     if (!hash) {
       loadingBgImage = false;
+      pendingBgSlug = '';
       bgError = `Could not resolve full-size image for "${bg.name}". Try another background.`;
       return;
     }
     const proxyUrl = buildCorsBgProxyUrl(hash);
     const marketUrl = `https://steamcommunity.com/market/listings/${bg.url}`;
-    await loadImageIntoStage(proxyUrl, `${bg.name} (${bg.game})`, bg.url, marketUrl);
-    syncHash(bg.url);
+    await loadImageIntoStage(proxyUrl, `${bg.name} (${bg.game})`, bg.url, marketUrl, false);
   }
 
   function pickRandomBg() {
-    const pool = filteredBgs.length > 0 ? filteredBgs : allBgs;
+    const pool = allFilteredBgs.length > 0 ? allFilteredBgs : allBgs;
     if (pool.length === 0) return;
     const picked = pool[Math.floor(Math.random() * pool.length)];
     void selectCatalogBg(picked);
   }
 
+  function loadLocalFile(file: File | null | undefined) {
+    if (!file || !file.type.startsWith('image/')) return;
+    const objUrl = URL.createObjectURL(file);
+    void loadImageIntoStage(objUrl, file.name, sanitizeFilename(file.name), '', true);
+  }
+
   function handleFileUpload(ev: Event) {
     const input = ev.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
-    if (!file) return;
-    const objUrl = URL.createObjectURL(file);
-    void loadImageIntoStage(objUrl, file.name, sanitizeFilename(file.name), '');
+    loadLocalFile(file);
+    input.value = '';
   }
 
   function drawFrameDecoration(
     ctx: CanvasRenderingContext2D,
-    w: number,
-    h: number,
+    slice: SliceRect,
+    stageW: number,
+    stageH: number,
     style: SliceFrameStyle,
     accent: string,
   ) {
     if (style === 'clean') return;
+    const w = slice.width;
+    const h = slice.height;
     ctx.save();
     if (style === 'bevel') {
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
@@ -240,25 +356,44 @@
       ctx.lineWidth = 1;
       ctx.strokeRect(2.5, 2.5, w - 5, h - 5);
     } else if (style === 'brackets') {
-      const len = Math.min(26, Math.floor(Math.min(w, h) * 0.25));
+      // Outer stage corners only (never colliding across internal slice seams!)
+      const len = Math.min(28, Math.floor(Math.min(w, h) * 0.35));
+      const isLeft = slice.stageX === 0;
+      const isRight = slice.stageX + w >= stageW - 1;
+      const isTop = slice.stageY === 0;
+      const isBottom = slice.stageY + h >= stageH - 1;
       ctx.strokeStyle = accent;
       ctx.lineWidth = 3;
       ctx.beginPath();
-      // TL
-      ctx.moveTo(4, 4 + len); ctx.lineTo(4, 4); ctx.lineTo(4 + len, 4);
-      // TR
-      ctx.moveTo(w - 4 - len, 4); ctx.lineTo(w - 4, 4); ctx.lineTo(w - 4, 4 + len);
-      // BL
-      ctx.moveTo(4, h - 4 - len); ctx.lineTo(4, h - 4); ctx.lineTo(4 + len, h - 4);
-      // BR
-      ctx.moveTo(w - 4 - len, h - 4); ctx.lineTo(w - 4, h - 4); ctx.lineTo(w - 4, h - 4 - len);
+      if (isLeft && isTop) {
+        ctx.moveTo(4, 4 + len); ctx.lineTo(4, 4); ctx.lineTo(4 + len, 4);
+      }
+      if (isRight && isTop) {
+        ctx.moveTo(w - 4 - len, 4); ctx.lineTo(w - 4, 4); ctx.lineTo(w - 4, 4 + len);
+      }
+      if (isLeft && isBottom) {
+        ctx.moveTo(4, h - 4 - len); ctx.lineTo(4, h - 4); ctx.lineTo(4 + len, h - 4);
+      }
+      if (isRight && isBottom) {
+        ctx.moveTo(w - 4 - len, h - 4); ctx.lineTo(w - 4, h - 4); ctx.lineTo(w - 4, h - 4 - len);
+      }
       ctx.stroke();
     } else if (style === 'bottom-fade') {
-      const grad = ctx.createLinearGradient(0, h * 0.72, 0, h);
+      const grad = ctx.createLinearGradient(0, h * 0.7, 0, h);
       grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
       grad.addColorStop(1, 'rgba(0, 0, 0, 0.72)');
       ctx.fillStyle = grad;
-      ctx.fillRect(0, h * 0.72, w, h * 0.28);
+      ctx.fillRect(0, h * 0.7, w, h * 0.3);
+    } else if (style === 'vignette') {
+      // Global radial vignette centered on full showcase stage
+      const cx = stageW / 2 - slice.stageX;
+      const cy = stageH / 2 - slice.stageY;
+      const rOuter = Math.hypot(stageW / 2, stageH / 2);
+      const grad = ctx.createRadialGradient(cx, cy, rOuter * 0.35, cx, cy, rOuter);
+      grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0.62)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
     }
     ctx.restore();
   }
@@ -269,8 +404,9 @@
     stageW: number,
     stageH: number,
   ) {
-    const txt = overlay.text.trim();
-    if (!txt) return;
+    const rawTxt = overlay.text.trim();
+    if (!rawTxt) return;
+    const txt = overlay.uppercase ? rawTxt.toUpperCase() : rawTxt;
     ctx.save();
     ctx.font = `700 ${overlay.fontSize}px ${overlay.fontFamily}`;
     ctx.textAlign = 'center';
@@ -279,11 +415,17 @@
     const globalY = (overlay.yPercent / 100) * stageH;
     const localX = globalX - slice.stageX;
     const localY = globalY - slice.stageY;
-    ctx.shadowColor = overlay.glowColor;
-    ctx.shadowBlur = 14;
-    ctx.lineWidth = Math.max(2, Math.round(overlay.fontSize * 0.08));
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.75)';
-    ctx.strokeText(txt, localX, localY);
+
+    if (overlay.glowLevel !== 'off') {
+      ctx.shadowColor = effectiveGlowColor;
+      ctx.shadowBlur = overlay.glowLevel === 'neon' ? 18 : 8;
+    }
+    if (overlay.strokeLevel !== 'off') {
+      const mult = overlay.strokeLevel === 'heavy' ? 0.14 : 0.07;
+      ctx.lineWidth = Math.max(2, Math.round(overlay.fontSize * mult));
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.8)';
+      ctx.strokeText(txt, localX, localY);
+    }
     ctx.fillStyle = overlay.color;
     ctx.fillText(txt, localX, localY);
     ctx.restore();
@@ -305,9 +447,66 @@
       slice.width,
       slice.height,
     );
-    drawFrameDecoration(ctx, slice.width, slice.height, frameStyle, activeTheme.accent);
+    drawFrameDecoration(ctx, slice, geometry.stageWidth, geometry.stageHeight, frameStyle, activeTheme.accent);
     drawOverlayInSlice(ctx, slice, geometry.stageWidth, geometry.stageHeight);
     return c;
+  }
+
+  // Encode all slices consistently (if any slice exceeds 5 MB as PNG, encode ALL slices as matching JPEG to prevent seam color shift!)
+  async function encodeSlicesConsistently(
+    slices: readonly SliceRect[],
+    img: HTMLImageElement,
+  ): Promise<Array<{ slice: SliceRect; bytes: Uint8Array; ext: string; filename: string }>> {
+    const canvases = slices.map((s) => ({ slice: s, canvas: renderSliceToCanvas(s, img) }));
+    const pngBlobs = await Promise.all(
+      canvases.map(({ canvas }) => new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'))),
+    );
+    const allPngFit = pngBlobs.every((b) => b && b.size <= STEAM_PROFILE_GEOMETRY.STEAM_MAX_FILE_BYTES);
+    if (allPngFit) {
+      return Promise.all(
+        canvases.map(async ({ slice }, idx) => ({
+          slice,
+          bytes: new Uint8Array(await pngBlobs[idx]!.arrayBuffer()),
+          ext: 'png',
+          filename: slice.filename,
+        })),
+      );
+    }
+
+    for (const q of [0.94, 0.88, 0.80, 0.72]) {
+      const jpgBlobs = await Promise.all(
+        canvases.map(({ canvas }) => new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', q))),
+      );
+      if (jpgBlobs.every((b) => b && b.size <= STEAM_PROFILE_GEOMETRY.STEAM_MAX_FILE_BYTES) || q === 0.72) {
+        return Promise.all(
+          canvases.map(async ({ slice }, idx) => ({
+            slice,
+            bytes: new Uint8Array(await jpgBlobs[idx]!.arrayBuffer()),
+            ext: 'jpg',
+            filename: slice.filename.replace(/\.png$/, '.jpg'),
+          })),
+        );
+      }
+    }
+    return [];
+  }
+
+  function scheduleSizeEstimate() {
+    if (typeof window === 'undefined' || !activeBgImg || isDragging) return;
+    if (sizeTimer !== null) window.clearTimeout(sizeTimer);
+    sizeTimer = window.setTimeout(async () => {
+      if (!activeBgImg) return;
+      try {
+        const encoded = await encodeSlicesConsistently(geometry.slices, activeBgImg);
+        const nextMap: Record<string, { bytes: number; ext: string }> = {};
+        for (const item of encoded) {
+          nextMap[item.slice.id] = { bytes: item.bytes.length, ext: item.ext };
+        }
+        sliceSizeMap = nextMap;
+      } catch {
+        // Ignore estimate error
+      }
+    }, 240);
   }
 
   // Re-render live showcase preview canvas whenever image/geometry/style/overlay changes
@@ -315,13 +514,16 @@
     const canvas = stageCanvasEl;
     const img = activeBgImg;
     const geo = geometry;
-    // Touch reactive deps explicitly
     void frameStyle;
     void activeTheme;
+    void effectiveGlowColor;
     void overlay.text;
     void overlay.fontSize;
+    void overlay.fontFamily;
     void overlay.color;
-    void overlay.glowColor;
+    void overlay.glowLevel;
+    void overlay.strokeLevel;
+    void overlay.uppercase;
     void overlay.xPercent;
     void overlay.yPercent;
 
@@ -349,7 +551,7 @@
         slice.height,
       );
       ctx.translate(slice.stageX, slice.stageY);
-      drawFrameDecoration(ctx, slice.width, slice.height, frameStyle, activeTheme.accent);
+      drawFrameDecoration(ctx, slice, geo.stageWidth, geo.stageHeight, frameStyle, activeTheme.accent);
       ctx.restore();
 
       ctx.save();
@@ -360,23 +562,31 @@
       drawOverlayInSlice(ctx, slice, geo.stageWidth, geo.stageHeight);
       ctx.restore();
     }
+
+    queueMicrotask(updatePreviewBgAlignment);
+    scheduleSizeEstimate();
   });
 
-  async function canvasToSafeBytes(c: HTMLCanvasElement): Promise<{ bytes: Uint8Array; ext: string }> {
-    const blob = await new Promise<Blob | null>((res) => c.toBlob(res, 'image/png'));
-    if (blob && blob.size <= STEAM_PROFILE_GEOMETRY.STEAM_MAX_FILE_BYTES) {
-      return { bytes: new Uint8Array(await blob.arrayBuffer()), ext: 'png' };
-    }
-    // Fallback to high-quality JPEG if ultra-tall PNG exceeds Steam's 5 MB cap
-    for (const q of [0.94, 0.88, 0.80]) {
-      const jpg = await new Promise<Blob | null>((res) => c.toBlob(res, 'image/jpeg', q));
-      if (jpg && jpg.size <= STEAM_PROFILE_GEOMETRY.STEAM_MAX_FILE_BYTES) {
-        return { bytes: new Uint8Array(await jpg.arrayBuffer()), ext: 'jpg' };
-      }
-    }
-    const fallback = await new Promise<Blob>((res) => c.toBlob((b) => res(b!), 'image/jpeg', 0.75));
-    return { bytes: new Uint8Array(await fallback.arrayBuffer()), ext: 'jpg' };
-  }
+  // Reset pagination when search or mood changes
+  $effect(() => {
+    void bgSearch;
+    void bgMood;
+    bgVisibleLimit = BG_PAGE_STEP;
+  });
+
+  // Debounced URL hash sync whenever state changes
+  $effect(() => {
+    const slug = activeBgSlug;
+    void mode;
+    void yOffset;
+    void cropHeight;
+    void frameStyle;
+    void selectedThemeId;
+    void overlay.text;
+    if (typeof window === 'undefined' || !slug.startsWith('753/')) return;
+    if (hashTimer !== null) window.clearTimeout(hashTimer);
+    hashTimer = window.setTimeout(() => syncHash(slug), 250);
+  });
 
   function triggerBlobDownload(blob: Blob, filename: string) {
     const url = URL.createObjectURL(blob);
@@ -393,15 +603,12 @@
     if (!activeBgImg || exporting) return;
     exporting = true;
     try {
-      const entries: ZipEntryInput[] = [];
-      const finalSlices: SliceRect[] = [];
-      for (const slice of geometry.slices) {
-        const c = renderSliceToCanvas(slice, activeBgImg);
-        const { bytes, ext } = await canvasToSafeBytes(c);
-        const fname = ext === 'png' ? slice.filename : slice.filename.replace(/\.png$/, '.jpg');
-        entries.push({ name: fname, data: bytes });
-        finalSlices.push({ ...slice, filename: fname });
+      if (overlay.text.trim() && typeof document !== 'undefined' && document.fonts?.load) {
+        await document.fonts.load(`700 ${overlay.fontSize}px ${overlay.fontFamily}`).catch(() => {});
       }
+      const encoded = await encodeSlicesConsistently(geometry.slices, activeBgImg);
+      const entries: ZipEntryInput[] = encoded.map((e) => ({ name: e.filename, data: e.bytes }));
+      const finalSlices = encoded.map((e) => ({ ...e.slice, filename: e.filename }));
       const guideText = buildUploadGuideText({
         bgName: activeBgName,
         modeDef,
@@ -422,11 +629,11 @@
 
   async function downloadSingleSlice(slice: SliceRect) {
     if (!activeBgImg) return;
-    const c = renderSliceToCanvas(slice, activeBgImg);
-    const { bytes, ext } = await canvasToSafeBytes(c);
-    const fname = ext === 'png' ? slice.filename : slice.filename.replace(/\.png$/, '.jpg');
-    const mime = ext === 'png' ? 'image/png' : 'image/jpeg';
-    triggerBlobDownload(new Blob([bytes as BlobPart], { type: mime }), fname);
+    const encoded = await encodeSlicesConsistently(geometry.slices, activeBgImg);
+    const match = encoded.find((e) => e.slice.id === slice.id);
+    if (!match) return;
+    const mime = match.ext === 'png' ? 'image/png' : 'image/jpeg';
+    triggerBlobDownload(new Blob([match.bytes as BlobPart], { type: mime }), match.filename);
   }
 
   async function copyConsoleSnippet() {
@@ -446,8 +653,11 @@
     const params = new URLSearchParams();
     params.set('bg', slug);
     params.set('m', mode);
-    params.set('y', String(Math.round(yOffset)));
+    params.set('y', String(Math.round(Math.min(yOffset, geometry.maxY))));
     params.set('h', String(Math.round(cropHeight)));
+    if (frameStyle !== 'clean') params.set('f', frameStyle);
+    if (selectedThemeId !== 'auto') params.set('t', selectedThemeId);
+    if (overlay.text.trim()) params.set('txt', overlay.text.trim().slice(0, 80));
     const nextUrl = `${window.location.pathname}#${params.toString()}`;
     window.history.replaceState(null, '', nextUrl);
   }
@@ -504,9 +714,10 @@
 
   function onStagePointerMove(ev: PointerEvent) {
     if (!isDragging) return;
-    const dy = ev.clientY - dragStartY;
-    const nextY = Math.max(0, Math.min(Math.max(0, bgHeight - cropHeight), Math.round(dragStartOffset - dy)));
-    yOffset = nextY;
+    const cw = stageCanvasEl?.clientWidth || geometry.stageWidth;
+    const pxRatio = geometry.stageWidth / Math.max(1, cw);
+    const dySource = (ev.clientY - dragStartY) * pxRatio;
+    yOffset = Math.max(0, Math.min(geometry.maxY, Math.round(dragStartOffset - dySource)));
   }
 
   function onStagePointerUp(ev: PointerEvent) {
@@ -517,9 +728,88 @@
     } catch {
       // Ignore
     }
+    scheduleSizeEstimate();
+  }
+
+  function onStageKeydown(ev: KeyboardEvent) {
+    const step = ev.shiftKey ? 10 : 1;
+    if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      yOffset = Math.max(0, yOffset - step);
+    } else if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      yOffset = Math.min(geometry.maxY, yOffset + step);
+    } else if (ev.key === 'PageUp') {
+      ev.preventDefault();
+      yOffset = Math.max(0, yOffset - 50);
+    } else if (ev.key === 'PageDown') {
+      ev.preventDefault();
+      yOffset = Math.min(geometry.maxY, yOffset + 50);
+    }
+  }
+
+  function snapOverlay(preset: 'center-main' | 'bridge-seam' | 'bottom-left') {
+    if (preset === 'center-main') {
+      overlay.xPercent = mode === 'artwork' || mode === 'screenshot' ? 41 : 50;
+      overlay.yPercent = 50;
+    } else if (preset === 'bridge-seam') {
+      overlay.xPercent = mode === 'artwork' || mode === 'screenshot' ? 83 : 50;
+      overlay.yPercent = 50;
+    } else {
+      overlay.xPercent = 18;
+      overlay.yPercent = 88;
+    }
+  }
+
+  function applyHashParams() {
+    const hashStr = window.location.hash.replace(/^#/, '');
+    const params = new URLSearchParams(hashStr);
+    const reqMode = params.get('m') as ShowcaseModeId | null;
+    if (reqMode && SHOWCASE_MODES.some((m) => m.id === reqMode)) mode = reqMode;
+    if (params.has('y')) {
+      const reqY = Number(params.get('y'));
+      if (Number.isFinite(reqY) && reqY >= 0) yOffset = Math.round(reqY);
+    }
+    if (params.has('h')) {
+      const reqH = Number(params.get('h'));
+      if (Number.isFinite(reqH) && reqH >= STEAM_PROFILE_GEOMETRY.MIN_CROP_HEIGHT) {
+        cropHeight = Math.round(reqH);
+      }
+    }
+    const reqF = params.get('f') as SliceFrameStyle | null;
+    if (reqF && ['clean', 'bevel', 'brackets', 'bottom-fade', 'vignette'].includes(reqF)) {
+      frameStyle = reqF;
+    }
+    const reqT = params.get('t');
+    if (reqT && (reqT === 'auto' || STEAM_PROFILE_THEMES.some((t) => t.id === reqT))) {
+      selectedThemeId = reqT;
+    }
+    const reqTxt = params.get('txt');
+    if (reqTxt) overlay.text = reqTxt.slice(0, 80);
+    return params.get('bg') || '';
   }
 
   onMount(async () => {
+    // Hydrate owned BGs / Emotes from localStorage if user imported them on gallery pages
+    try {
+      const rawOwnedBgs = JSON.parse(window.localStorage.getItem('st_owned_bgs_v2') || '[]');
+      if (Array.isArray(rawOwnedBgs) && rawOwnedBgs.length > 0) {
+        ownedBgSet = new Set(rawOwnedBgs.map((x) => normalizeBgOwnedKey(String(x))).filter(Boolean));
+      }
+      const rawOwnedEm = JSON.parse(window.localStorage.getItem('st_owned_emotes_v2') || '[]');
+      if (Array.isArray(rawOwnedEm) && rawOwnedEm.length > 0) {
+        ownedEmoteSet = new Set(rawOwnedEm.map((x) => normalizeEmoteOwnedKey(String(x))).filter(Boolean));
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObs = new ResizeObserver(() => updatePreviewBgAlignment());
+      if (stageCanvasEl) resizeObs.observe(stageCanvasEl);
+      if (frameEl) resizeObs.observe(frameEl);
+    }
+
     try {
       const [catDoc, pricesDoc] = await Promise.all([
         loadDataset('data/bg_catalog_v3.json'),
@@ -530,18 +820,7 @@
         ? normalizeGalleryItems(unpacked.items, unpacked.dates, 'backgrounds')
         : [];
 
-      // Parse optional URL hash (#bg=753/...&m=artwork&y=272&h=506)
-      const hashStr = window.location.hash.replace(/^#/, '');
-      const params = new URLSearchParams(hashStr);
-      const reqBg = params.get('bg') || '';
-      const reqMode = params.get('m') as ShowcaseModeId | null;
-      const reqY = Number(params.get('y'));
-      const reqH = Number(params.get('h'));
-
-      if (reqMode && SHOWCASE_MODES.some((m) => m.id === reqMode)) mode = reqMode;
-      if (Number.isFinite(reqY) && reqY >= 0) yOffset = reqY;
-      if (Number.isFinite(reqH) && reqH >= 120) cropHeight = reqH;
-
+      const reqBg = applyHashParams();
       const found = reqBg ? allBgs.find((b) => b.url === reqBg) : null;
       const initialBg =
         found ||
@@ -557,6 +836,13 @@
       loadingCatalog = false;
     }
   });
+
+  onDestroy(() => {
+    resizeObs?.disconnect();
+    if (sizeTimer !== null) window.clearTimeout(sizeTimer);
+    if (hashTimer !== null) window.clearTimeout(hashTimer);
+    if (activeObjectUrl) URL.revokeObjectURL(activeObjectUrl);
+  });
 </script>
 
 <!-- Hidden file input for custom local image uploads -->
@@ -571,8 +857,8 @@
 <!-- Top Action Bar -->
 <section class="st-panel" aria-label="Steam Showcase Cropper Controls">
   <div class="st-deck-row">
-    <div class="st-deck-group">
-      <strong style="font-size: 13.5px;">{activeBgName}</strong>
+    <div class="st-deck-group st-sc-title-group">
+      <strong class="st-sc-active-title" title={activeBgName}>{activeBgName}</strong>
       <span class="st-pill">{bgWidth}&times;{bgHeight}</span>
       {#if activeBgMarketUrl}
         <a href={activeBgMarketUrl} target="_blank" rel="noopener noreferrer" class="st-btn st-btn-sm">
@@ -617,15 +903,28 @@
 
 <!-- Main 2-Column Workspace -->
 <div class="st-sc-layout">
-  <!-- Left: Interactive Steam Profile Mockup -->
+  <!-- Left: Interactive Steam Profile Mockup + Slices/Upload Panel -->
   <div class="st-sc-stage-col">
     <div
+      bind:this={frameEl}
       class="st-sc-profile-frame"
+      class:is-drop-target={isFileDragOver}
       style:background-color={activeTheme.hex}
       style:background-image={activeBgSrc ? `url("${activeBgSrc}")` : 'none'}
+      style:background-size={previewBgSize}
+      style:background-position={previewBgPos}
       style:--sc-card-bg={activeTheme.cardBg}
       style:--sc-accent={activeTheme.accent}
       style:--sc-border={activeTheme.border}
+      role="region"
+      aria-label="Live Steam profile preview (drop an image file here to crop)"
+      ondragover={(e) => { e.preventDefault(); isFileDragOver = true; }}
+      ondragleave={() => { isFileDragOver = false; }}
+      ondrop={(e) => {
+        e.preventDefault();
+        isFileDragOver = false;
+        loadLocalFile(e.dataTransfer?.files?.[0]);
+      }}
     >
       <div class="st-sc-profile-inner">
         <!-- Mock Steam Profile Header -->
@@ -635,7 +934,7 @@
           </div>
           <div class="st-sc-header-info">
             <div class="st-sc-username">{mockupName || 'Steam User'}</div>
-            <div class="st-sc-bio">Live Steam Profile Preview &middot; Theme: {activeTheme.name}</div>
+            <div class="st-sc-bio">Theme: {activeTheme.name}</div>
           </div>
           <div class="st-sc-level">
             <span>Level</span>
@@ -649,21 +948,22 @@
             <div class="st-sc-showcase-box">
               <div class="st-sc-showcase-head">
                 <span>{modeDef.label}</span>
-                <span class="st-sc-drag-hint">Drag vertically to adjust Y ({yOffset}px)</span>
+                <span class="st-sc-drag-hint">Drag Y ({Math.min(yOffset, geometry.maxY)}px)</span>
               </div>
               <div
                 class="st-sc-canvas-wrap"
                 class:is-dragging={isDragging}
                 role="slider"
                 tabindex="0"
-                aria-label="Vertical crop offset"
+                aria-label="Vertical crop offset (use ArrowUp and ArrowDown keys to nudge)"
                 aria-valuemin={0}
-                aria-valuemax={Math.max(0, bgHeight - cropHeight)}
-                aria-valuenow={yOffset}
+                aria-valuemax={geometry.maxY}
+                aria-valuenow={Math.min(yOffset, geometry.maxY)}
                 onpointerdown={onStagePointerDown}
                 onpointermove={onStagePointerMove}
                 onpointerup={onStagePointerUp}
                 onpointercancel={onStagePointerUp}
+                onkeydown={onStageKeydown}
               >
                 {#if loadingBgImage}
                   <div class="st-sc-loading">Loading full-resolution background...</div>
@@ -687,12 +987,13 @@
       </div>
     </div>
 
-    <!-- Individual Slice Download Strip + Upload Console Helper -->
-    <div class="st-panel" style="margin-top: 10px;">
+    <!-- Individual Slice Downloads + 3-Step Upload Checklist -->
+    <div class="st-panel st-sc-export-panel" style="margin-top: 10px;">
       <div class="st-deck-row" style="margin-bottom: 8px;">
         <div class="st-deck-group">
-          <span style="font-weight: 600; font-size: 12.5px;">Individual Slices:</span>
+          <span style="font-weight: 600; font-size: 12.5px;">Slices (5 MB Steam limit):</span>
           {#each geometry.slices as slice (slice.id)}
+            {@const sz = sliceSizeMap[slice.id]}
             <button
               type="button"
               class="st-btn st-btn-sm"
@@ -700,23 +1001,34 @@
               onclick={() => void downloadSingleSlice(slice)}
               title={`Download ${slice.filename}`}
             >
-              {slice.label} ({slice.width}&times;{slice.height})
+              <span>{slice.label} ({slice.width}&times;{slice.height})</span>
+              {#if sz}
+                <span
+                  class="st-sc-size-tag"
+                  class:is-warn={sz.bytes > 4_000_000}
+                >
+                  {formatBytes(sz.bytes)} {sz.ext.toUpperCase()}
+                </span>
+              {/if}
             </button>
           {/each}
         </div>
       </div>
 
       <div class="st-sc-console-box">
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 5px;">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
           <span style="font-size: 12px; font-weight: 600;">
-            Steam Upload Console Command (F12 &rarr; Console on
-            <a href={modeDef.uploadUrl} target="_blank" rel="noopener noreferrer">Steam Artwork Upload &#8599;</a>):
+            3-Step Steam Upload: 1) Open
+            <a href={modeDef.uploadUrl} target="_blank" rel="noopener noreferrer">Steam Upload &#8599;</a>, select slice &amp; title FIRST &rarr; 2) Paste in Console (F12) &rarr; 3) Certify &amp; Save
           </span>
           <button type="button" class="st-btn st-btn-sm" onclick={copyConsoleSnippet}>
             {copiedSnippet ? 'Copied!' : 'Copy Snippet'}
           </button>
         </div>
         <code class="st-sc-code">{modeDef.consoleSnippet}</code>
+        <div style="font-size: 11px; color: var(--st-text-muted); margin-top: 5px;">
+          Tip: A thin 1px preview strip in Steam&rsquo;s showcase picker is normal &mdash; it renders full-height on your profile!
+        </div>
       </div>
     </div>
   </div>
@@ -758,18 +1070,19 @@
           aria-label="Search Steam backgrounds"
           bind:value={bgSearch}
         />
-        <div class="st-join" style="margin-top: 6px; width: 100%;">
+        <div class="st-seg-group st-sc-mood-bar" role="group" aria-label="Background mood filter">
           {#each [
             { id: 'all', label: 'All' },
             { id: 'dark', label: 'Dark' },
             { id: 'vibrant', label: 'Vibrant' },
             { id: 'budget', label: '<$0.15' },
+            ...(ownedBgSet.size > 0 ? [{ id: 'owned', label: `Owned (${ownedBgSet.size})` }] : []),
           ] as m}
             <button
               type="button"
               class="st-btn st-btn-sm"
-              style="flex: 1;"
-              class:st-btn-primary={bgMood === m.id}
+              class:is-pressed={bgMood === m.id}
+              aria-pressed={bgMood === m.id}
               onclick={() => { bgMood = m.id as any; }}
             >
               {m.label}
@@ -780,38 +1093,52 @@
         {#if loadingCatalog}
           <p style="font-size: 12.5px; color: var(--st-text-muted); margin-top: 12px;">Loading backgrounds catalog...</p>
         {:else}
+          <div style="font-size: 11px; color: var(--st-text-muted); margin-top: 6px;">
+            Showing {visibleBgs.length.toLocaleString()} of {allFilteredBgs.length.toLocaleString()} backgrounds
+          </div>
           <div class="st-sc-bg-grid">
-            {#each filteredBgs as bg (bg.url)}
+            {#each visibleBgs as bg (bg.url)}
+              {@const priceStr = formatGalleryPrice(bg.priceUsd)}
               <button
                 type="button"
                 class="st-sc-bg-card"
-                class:is-active={activeBgSlug === bg.url}
-                title={`${bg.name} — ${bg.game} (${currencyStore.formatUsd(bg.priceUsd)})`}
+                class:is-active={activeBgSlug === bg.url || pendingBgSlug === bg.url}
+                title={`${bg.name} — ${bg.game} (${priceStr})`}
                 onclick={() => void selectCatalogBg(bg)}
               >
-                {#if bg.hasPos}
-                  <span
-                    class="st-sc-bg-sprite"
-                    style:background-image={`url("${getCfg().CDN_BASE}/backgrounds/${bg.sheet}.webp?v4")`}
-                    style:background-position={`-${bg.col * 256}px -${bg.row * 160}px`}
-                  ></span>
-                {:else if bg.img}
-                  <img
-                    src={`${getCfg().STEAM_ECON_BASE}${bg.img}/256fx160f`}
-                    alt={bg.name}
-                    loading="lazy"
-                    decoding="async"
-                  />
-                {:else}
-                  <span class="st-sc-bg-sprite"></span>
-                {/if}
+                <span class="st-sc-thumb-box">
+                  {#if bg.hasPos}
+                    <span
+                      class="st-sc-bg-sprite"
+                      style:background-image={`url("${getCfg().CDN_BASE}/backgrounds/${bg.sheet}.webp?v4")`}
+                      style:background-position={`-${bg.col * 256}px -${bg.row * 160}px`}
+                    ></span>
+                  {:else if bg.img}
+                    <img
+                      src={getBgFallbackThumbUrl(bg)}
+                      alt={bg.name}
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  {/if}
+                </span>
                 <span class="st-sc-bg-meta">
                   <span class="st-sc-bg-name">{bg.name}</span>
-                  <span class="st-sc-bg-price">{currencyStore.formatUsd(bg.priceUsd)}</span>
+                  <span class="st-sc-bg-price">{priceStr}</span>
                 </span>
               </button>
             {/each}
           </div>
+          {#if visibleBgs.length < allFilteredBgs.length}
+            <button
+              type="button"
+              class="st-btn st-btn-sm"
+              style="width: 100%; margin-top: 8px;"
+              onclick={() => { bgVisibleLimit += BG_PAGE_STEP; }}
+            >
+              Load more ({(allFilteredBgs.length - visibleBgs.length).toLocaleString()} left)
+            </button>
+          {/if}
         {/if}
       </div>
     {:else if activeTab === 'crop'}
@@ -826,7 +1153,10 @@
             const next = (e.currentTarget as HTMLSelectElement).value as ShowcaseModeId;
             mode = next;
             const def = SHOWCASE_MODES.find((m) => m.id === next);
-            if (def) cropHeight = Math.min(def.defaultHeight, Math.max(120, bgHeight - yOffset));
+            if (def) {
+              cropHeight = Math.min(def.defaultHeight, Math.max(STEAM_PROFILE_GEOMETRY.MIN_CROP_HEIGHT, bgHeight));
+              yOffset = Math.min(yOffset, Math.max(0, bgHeight - cropHeight));
+            }
           }}
         >
           {#each SHOWCASE_MODES as m}
@@ -841,7 +1171,7 @@
               type="button"
               class="st-btn st-btn-sm"
               class:st-btn-primary={Math.abs(yOffset - preset.y) <= 4}
-              onclick={() => { yOffset = Math.min(preset.y, Math.max(0, bgHeight - cropHeight)); }}
+              onclick={() => { yOffset = Math.min(preset.y, geometry.maxY); }}
             >
               {preset.label}
             </button>
@@ -849,26 +1179,31 @@
         </div>
 
         <label class="st-sc-field-label" for="st-sc-y" style="margin-top: 10px;">
-          Y-Offset: <strong>{yOffset}px</strong>
+          Y-Offset: <strong>{Math.min(yOffset, geometry.maxY)}px</strong>
         </label>
         <input
           id="st-sc-y"
           type="range"
           min="0"
-          max={Math.max(0, bgHeight - 120)}
+          max={geometry.maxY}
           bind:value={yOffset}
           style="width: 100%;"
         />
 
         <label class="st-sc-field-label" for="st-sc-h" style="margin-top: 10px;">
-          Showcase Height: <strong>{cropHeight}px</strong>
+          Showcase Height: <strong>{geometry.stageHeight}px</strong>
         </label>
         <input
           id="st-sc-h"
           type="range"
-          min="140"
-          max={Math.max(140, Math.min(960, bgHeight - yOffset))}
-          bind:value={cropHeight}
+          min={STEAM_PROFILE_GEOMETRY.MIN_CROP_HEIGHT}
+          max={Math.max(STEAM_PROFILE_GEOMETRY.MIN_CROP_HEIGHT, Math.min(960, bgHeight))}
+          value={cropHeight}
+          oninput={(e) => {
+            const nextH = Number((e.currentTarget as HTMLInputElement).value);
+            cropHeight = nextH;
+            yOffset = Math.min(yOffset, Math.max(0, bgHeight - nextH));
+          }}
           style="width: 100%;"
         />
 
@@ -894,8 +1229,9 @@
           {#each [
             { id: 'clean', label: 'Clean Seamless' },
             { id: 'bevel', label: 'Glass Bevel' },
-            { id: 'brackets', label: 'Neon Brackets' },
+            { id: 'brackets', label: 'Outer Brackets' },
             { id: 'bottom-fade', label: 'Bottom Fade' },
+            { id: 'vignette', label: 'Soft Vignette' },
           ] as st}
             <button
               type="button"
@@ -909,7 +1245,7 @@
         </div>
 
         <label class="st-sc-field-label" for="st-sc-text" style="margin-top: 12px;">
-          Gap-Bridging Text Overlay (optional)
+          Gap-Bridging Text Overlay
         </label>
         <input
           id="st-sc-text"
@@ -920,7 +1256,46 @@
           bind:value={overlay.text}
         />
 
-        <label class="st-sc-field-label" for="st-sc-fsize" style="margin-top: 10px;">
+        <div style="display: grid; grid-template-columns: 1fr auto; gap: 6px; margin-top: 8px; align-items: end;">
+          <div>
+            <label class="st-sc-field-label" for="st-sc-font">Font Style</label>
+            <select id="st-sc-font" class="st-select" style="width: 100%;" bind:value={overlay.fontFamily}>
+              {#each OVERLAY_FONT_PRESETS as fp}
+                <option value={fp.stack}>{fp.label}</option>
+              {/each}
+            </select>
+          </div>
+          <button
+            type="button"
+            class="st-btn st-btn-sm"
+            class:st-btn-primary={overlay.uppercase}
+            onclick={() => { overlay.uppercase = !overlay.uppercase; }}
+            title="Toggle uppercase"
+          >
+            AA
+          </button>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
+          <div>
+            <label class="st-sc-field-label" for="st-sc-glow-lvl">Glow</label>
+            <select id="st-sc-glow-lvl" class="st-select" style="width: 100%;" bind:value={overlay.glowLevel}>
+              <option value="off">Off</option>
+              <option value="subtle">Subtle</option>
+              <option value="neon">Neon</option>
+            </select>
+          </div>
+          <div>
+            <label class="st-sc-field-label" for="st-sc-stroke-lvl">Outline</label>
+            <select id="st-sc-stroke-lvl" class="st-select" style="width: 100%;" bind:value={overlay.strokeLevel}>
+              <option value="off">Off</option>
+              <option value="crisp">Crisp</option>
+              <option value="heavy">Heavy</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="st-sc-field-label" for="st-sc-fsize" style="margin-top: 8px;">
           Font Size: <strong>{overlay.fontSize}px</strong>
         </label>
         <input id="st-sc-fsize" type="range" min="18" max="96" bind:value={overlay.fontSize} style="width: 100%;" />
@@ -928,28 +1303,62 @@
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
           <div>
             <label class="st-sc-field-label" for="st-sc-col">Text Color</label>
-            <input id="st-sc-col" type="color" bind:value={overlay.color} style="width: 100%; height: 30px;" />
+            <input id="st-sc-col" type="color" bind:value={overlay.color} style="width: 100%; height: 28px;" />
           </div>
           <div>
             <label class="st-sc-field-label" for="st-sc-glow">Glow Color</label>
-            <input id="st-sc-glow" type="color" bind:value={overlay.glowColor} style="width: 100%; height: 30px;" />
+            <input
+              id="st-sc-glow"
+              type="color"
+              value={effectiveGlowColor}
+              oninput={(e) => {
+                overlay.glowColor = (e.currentTarget as HTMLInputElement).value;
+                overlay.glowCustom = true;
+              }}
+              style="width: 100%; height: 28px;"
+            />
           </div>
+        </div>
+
+        <div style="display: flex; gap: 4px; margin-top: 8px;">
+          <button type="button" class="st-btn st-btn-sm" style="flex: 1;" onclick={() => snapOverlay('center-main')}>Center Main</button>
+          <button type="button" class="st-btn st-btn-sm" style="flex: 1;" onclick={() => snapOverlay('bridge-seam')}>Bridge Seam</button>
+          <button type="button" class="st-btn st-btn-sm" style="flex: 1;" onclick={() => snapOverlay('bottom-left')}>Bottom-Left</button>
         </div>
 
         <label class="st-sc-field-label" for="st-sc-tx" style="margin-top: 8px;">
           Horizontal Position: <strong>{overlay.xPercent}%</strong>
         </label>
-        <input id="st-sc-tx" type="range" min="10" max="90" bind:value={overlay.xPercent} style="width: 100%;" />
+        <input id="st-sc-tx" type="range" min="3" max="97" bind:value={overlay.xPercent} style="width: 100%;" />
 
-        <label class="st-sc-field-label" for="st-sc-ty" style="margin-top: 8px;">
+        <label class="st-sc-field-label" for="st-sc-ty" style="margin-top: 6px;">
           Vertical Position: <strong>{overlay.yPercent}%</strong>
         </label>
-        <input id="st-sc-ty" type="range" min="10" max="90" bind:value={overlay.yPercent} style="width: 100%;" />
+        <input id="st-sc-ty" type="range" min="3" max="97" bind:value={overlay.yPercent} style="width: 100%;" />
       </div>
     {:else}
       <div class="st-sc-tab-body">
-        <div style="font-size: 12px; color: var(--st-text-muted); margin-bottom: 8px;">
-          Color-matched from 88,000+ Steam emoticons. Click any icon to copy its <code>:code:</code>.
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px;">
+          <div class="st-seg-group" role="group" aria-label="Emoticon price filter">
+            <button type="button" class="st-btn st-btn-sm" class:is-pressed={emoteFilter === 'budget'} onclick={() => { emoteFilter = 'budget'; emoteOffset = 0; }}>
+              &le;$0.10
+            </button>
+            <button type="button" class="st-btn st-btn-sm" class:is-pressed={emoteFilter === 'all'} onclick={() => { emoteFilter = 'all'; emoteOffset = 0; }}>
+              All
+            </button>
+            {#if ownedEmoteSet.size > 0}
+              <button type="button" class="st-btn st-btn-sm" class:is-pressed={emoteFilter === 'owned'} onclick={() => { emoteFilter = 'owned'; emoteOffset = 0; }}>
+                Owned
+              </button>
+            {/if}
+          </div>
+          <button type="button" class="st-btn st-btn-sm" onclick={() => { emoteOffset += 16; }}>
+            Next 16
+          </button>
+        </div>
+
+        <div style="font-size: 11.5px; color: var(--st-text-muted); margin-bottom: 8px;">
+          Color-matched from 88k emotes. Click to copy <code>:code:</code>.
         </div>
 
         {#if loadingEmotes}
@@ -958,10 +1367,11 @@
           <div class="st-sc-emote-grid">
             {#each matchedEmotes as em (em.url)}
               {@const code = `:${em.name.replace(/^:+|:+$/g, '')}:`}
+              {@const priceStr = formatGalleryPrice(em.priceUsd)}
               <button
                 type="button"
                 class="st-sc-emote-btn"
-                title={`${code} — ${em.game} (${currencyStore.formatUsd(em.priceUsd)})`}
+                title={`${code} — ${em.game} (${priceStr})`}
                 onclick={() => void copyEmoteCode(code)}
               >
                 <img
@@ -971,24 +1381,44 @@
                   height="24"
                   loading="lazy"
                 />
-                <span>{copiedEmote === code ? 'Copied!' : currencyStore.formatUsd(em.priceUsd)}</span>
+                <span>{copiedEmote === code ? 'Copied!' : priceStr}</span>
               </button>
             {/each}
           </div>
 
-          {#if emoteDividerBar}
+          {#if emoteDivider.text}
             <div style="margin-top: 10px;">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                <span class="st-sc-field-label" style="margin: 0;">Info-Box Emote Divider</span>
-                <button
-                  type="button"
-                  class="st-btn st-btn-sm"
-                  onclick={() => void copyEmoteCode(emoteDividerBar)}
-                >
-                  {copiedEmote === emoteDividerBar ? 'Copied!' : 'Copy Bar'}
-                </button>
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px; margin-bottom: 5px; flex-wrap: wrap;">
+                <span class="st-sc-field-label" style="margin: 0;">Info-Box Divider</span>
+                <div style="display: flex; gap: 4px;">
+                  <select class="st-select" style="height: 24px; font-size: 11px; padding: 0 5px;" bind:value={dividerPattern} aria-label="Divider pattern">
+                    <option value="solid">1-Emote</option>
+                    <option value="alternating">2-Emote</option>
+                    <option value="trio">3-Emote</option>
+                  </select>
+                  <button
+                    type="button"
+                    class="st-btn st-btn-sm"
+                    onclick={() => void copyEmoteCode(emoteDivider.text)}
+                  >
+                    {copiedEmote === emoteDivider.text ? 'Copied!' : 'Copy Bar'}
+                  </button>
+                </div>
               </div>
-              <code class="st-sc-code" style="font-size: 11px;">{emoteDividerBar}</code>
+              <div class="st-sc-divider-preview" aria-hidden="true">
+                {#each emoteDivider.items as em, i (`${em.url}-${i}`)}
+                  <img
+                    src={`https://emotes.steam.tools/${encodeURIComponent(em.name.replace(/^:+|:+$/g, ''))}`}
+                    alt=""
+                    width="18"
+                    height="18"
+                  />
+                {/each}
+              </div>
+              <code class="st-sc-code st-sc-code-nowrap" style="font-size: 11px;">{emoteDivider.text}</code>
+              <div style="font-size: 10.5px; color: var(--st-text-muted); margin-top: 4px;">
+                Steam only renders <code>:emotes:</code> you own in your inventory.
+              </div>
             </div>
           {/if}
         {/if}
@@ -998,9 +1428,22 @@
 </div>
 
 <style>
+  .st-sc-title-group {
+    min-width: 0;
+    flex: 1 1 200px;
+  }
+
+  .st-sc-active-title {
+    font-size: 13.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 100%;
+  }
+
   .st-sc-layout {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-columns: minmax(0, 1fr) 352px;
     gap: 12px;
     align-items: start;
   }
@@ -1010,10 +1453,14 @@
     border-radius: 6px;
     overflow: hidden;
     border: 1px solid var(--st-border);
-    background-position: center top;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
     background-repeat: no-repeat;
-    background-size: cover;
     padding: 16px 14px 20px;
+  }
+
+  .st-sc-profile-frame.is-drop-target {
+    outline: 2px dashed var(--st-link);
+    outline-offset: -4px;
   }
 
   .st-sc-profile-inner {
@@ -1024,21 +1471,21 @@
     border-radius: 5px;
     padding: 12px;
     color: #e5ecf4;
-    backdrop-filter: blur(4px);
+    backdrop-filter: blur(2px);
   }
 
   .st-sc-header {
     display: flex;
     align-items: center;
     gap: 12px;
-    padding-bottom: 12px;
-    margin-bottom: 12px;
+    padding-bottom: 10px;
+    margin-bottom: 10px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.1);
   }
 
   .st-sc-avatar {
-    width: 62px;
-    height: 62px;
+    width: 60px;
+    height: 60px;
     border-radius: 4px;
     border: 2px solid var(--sc-accent, #66c0f4);
     background: rgba(0, 0, 0, 0.45);
@@ -1056,7 +1503,7 @@
   }
 
   .st-sc-username {
-    font-size: 18px;
+    font-size: 17px;
     font-weight: 600;
     color: #ffffff;
     overflow: hidden;
@@ -1076,6 +1523,7 @@
     gap: 6px;
     font-size: 13px;
     color: rgba(229, 236, 244, 0.85);
+    flex: none;
   }
 
   .st-sc-lvl-ring {
@@ -1097,7 +1545,7 @@
   }
 
   .st-sc-showcase-box {
-    background: rgba(0, 0, 0, 0.38);
+    background: rgba(0, 0, 0, 0.24);
     border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: 4px;
     padding: 8px;
@@ -1107,9 +1555,10 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 2px 8px;
     font-size: 11.5px;
-    color: rgba(229, 236, 244, 0.82);
+    color: rgba(229, 236, 244, 0.85);
     margin-bottom: 7px;
   }
 
@@ -1126,11 +1575,12 @@
     user-select: none;
     border-radius: 3px;
     overflow: hidden;
-    background: rgba(0, 0, 0, 0.35);
-    min-height: 160px;
+    background: transparent;
+    min-height: 140px;
   }
 
-  .st-sc-canvas-wrap.is-dragging {
+  .st-sc-canvas-wrap.is-dragging,
+  .st-sc-canvas-wrap:focus-visible {
     outline: 2px solid var(--sc-accent, #66c0f4);
   }
 
@@ -1172,6 +1622,21 @@
     color: rgba(229, 236, 244, 0.75);
   }
 
+  .st-sc-size-tag {
+    margin-left: 4px;
+    padding: 0 4px;
+    border-radius: 3px;
+    font-size: 10.5px;
+    background: var(--st-surface);
+    color: var(--st-text-muted);
+    border: 1px solid var(--st-border);
+  }
+
+  .st-sc-size-tag.is-warn {
+    color: #f0ad4e;
+    border-color: #f0ad4e;
+  }
+
   .st-sc-console-box {
     padding: 8px 10px;
     border-radius: 4px;
@@ -1191,16 +1656,38 @@
     border: 1px solid var(--st-border);
   }
 
+  .st-sc-code-nowrap {
+    word-break: normal;
+    white-space: nowrap;
+    overflow-x: auto;
+  }
+
   .st-sc-sidebar {
     position: sticky;
     top: 10px;
   }
 
   .st-sc-tabs {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    display: flex;
     gap: 4px;
     margin-bottom: 10px;
+  }
+
+  .st-sc-tabs .st-btn {
+    flex: 1 1 auto;
+    padding: 0 6px;
+    font-size: 11.5px;
+  }
+
+  .st-sc-mood-bar {
+    display: flex;
+    width: 100%;
+    margin-top: 6px;
+  }
+
+  .st-sc-mood-bar .st-btn {
+    flex: 1 1 auto;
+    padding: 0 6px;
   }
 
   .st-sc-tab-body {
@@ -1220,7 +1707,7 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
-    margin-top: 8px;
+    margin-top: 6px;
     max-height: 460px;
     overflow-y: auto;
     padding-right: 2px;
@@ -1244,14 +1731,31 @@
     border-color: var(--st-link);
   }
 
-  .st-sc-bg-card img,
-  .st-sc-bg-sprite {
+  /* Container-query exact scaling of 256x160 sprite cells */
+  .st-sc-thumb-box {
+    display: block;
+    position: relative;
     width: 100%;
     aspect-ratio: 16 / 10;
+    overflow: hidden;
+    background: #14181f;
+    container-type: inline-size;
+  }
+
+  .st-sc-thumb-box img {
+    width: 100%;
+    height: 100%;
     object-fit: cover;
     display: block;
-    background-color: #14181f;
+  }
+
+  .st-sc-bg-sprite {
+    display: block;
+    width: 256px;
+    height: 160px;
     background-repeat: no-repeat;
+    transform-origin: top left;
+    transform: scale(calc(100cqw / 256px));
   }
 
   .st-sc-bg-meta {
@@ -1299,16 +1803,53 @@
     color: var(--st-text);
   }
 
+  .st-sc-divider-preview {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 5px 6px;
+    margin-bottom: 5px;
+    border-radius: 4px;
+    background: #161b22;
+    border: 1px solid var(--st-border);
+    overflow-x: auto;
+  }
+
   @media (max-width: 960px) {
     .st-sc-layout {
-      grid-template-columns: 1fr;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .st-sc-stage-col {
+      display: contents;
+    }
+    .st-sc-profile-frame {
+      order: 1;
     }
     .st-sc-sidebar {
+      order: 2;
       position: static;
+    }
+    .st-sc-export-panel {
+      order: 3;
+      margin-top: 0 !important;
     }
   }
 
   @media (max-width: 680px) {
+    .st-sc-profile-frame {
+      padding: 10px 8px 12px;
+    }
+    .st-sc-profile-inner {
+      padding: 8px;
+    }
+    .st-sc-avatar {
+      width: 44px;
+      height: 44px;
+      font-size: 14px;
+    }
     .st-sc-body {
       grid-template-columns: 1fr;
     }

@@ -1,7 +1,10 @@
 import type { GalleryItem } from './gallery-logic.ts';
 
 export type ShowcaseModeId = 'artwork' | 'featured' | 'workshop' | 'screenshot';
-export type SliceFrameStyle = 'clean' | 'bevel' | 'brackets' | 'bottom-fade';
+export type SliceFrameStyle = 'clean' | 'bevel' | 'brackets' | 'bottom-fade' | 'vignette';
+export type OverlayGlowLevel = 'off' | 'subtle' | 'neon';
+export type OverlayStrokeLevel = 'off' | 'crisp' | 'heavy';
+export type DividerPattern = 'solid' | 'alternating' | 'trio';
 
 export interface ShowcaseModeDef {
   id: ShowcaseModeId;
@@ -21,7 +24,7 @@ export interface SliceRect {
   srcX: number;
   /** Y coordinate in the source background image (px) */
   srcY: number;
-  /** X offset inside the 630px showcase stage (px) */
+  /** X offset inside the showcase stage (px) */
   stageX: number;
   /** Y offset inside the showcase stage (px) */
   stageY: number;
@@ -44,8 +47,12 @@ export interface TextOverlayConfig {
   fontSize: number;
   color: string;
   glowColor: string;
-  yPercent: number; // 0..100 inside showcase height
-  xPercent: number; // 0..100 across showcase width
+  glowCustom: boolean;
+  glowLevel: OverlayGlowLevel;
+  strokeLevel: OverlayStrokeLevel;
+  uppercase: boolean;
+  yPercent: number; // 3..97 inside showcase height
+  xPercent: number; // 3..97 across showcase width
   fontFamily: string;
 }
 
@@ -54,6 +61,7 @@ export interface ShowcaseGeometryResult {
   stageXInBg: number;
   stageWidth: number;
   stageHeight: number;
+  maxY: number;
   slices: SliceRect[];
   warning: string;
 }
@@ -67,12 +75,19 @@ export const STEAM_PROFILE_GEOMETRY = {
   ARTWORK_MAIN_W: 506,
   ARTWORK_GAP: 8,
   ARTWORK_SIDE_W: 100,
-  WORKSHOP_TILE_W: 150,
-  WORKSHOP_GAP: 4,
+  WORKSHOP_TILE_W: 122,
+  WORKSHOP_GAP: 5,
   SCREENSHOT_SMALL_GAP: 6,
-  AVATAR_SIZE: 164,
+  MIN_CROP_HEIGHT: 120,
   STEAM_MAX_FILE_BYTES: 5 * 1024 * 1024, // 5 MB Steam artwork limit
 } as const;
+
+export const OVERLAY_FONT_PRESETS = [
+  { id: 'sans', label: 'Bold Sans', stack: '"Segoe UI", Inter, system-ui, sans-serif' },
+  { id: 'display', label: 'Condensed Display', stack: '"Oswald", Impact, "Arial Narrow", sans-serif' },
+  { id: 'mono', label: 'Cyber Mono', stack: 'Consolas, ui-monospace, SFMono-Regular, monospace' },
+  { id: 'serif', label: 'Classic Serif', stack: 'Georgia, "Times New Roman", serif' },
+] as const;
 
 export const Y_OFFSET_PRESETS = [
   { label: '1st Showcase (Top)', y: 272 },
@@ -89,7 +104,7 @@ export const SHOWCASE_MODES: readonly ShowcaseModeDef[] = [
     defaultHeight: 506,
     uploadUrl: 'https://steamcommunity.com/sharedfiles/edititem/767/3/',
     consoleSnippet:
-      'document.getElementsByName("image_width")[0].value = 999999; document.getElementsByName("image_height")[0].value = 1;',
+      '$J("#image_width").val(1000).attr("id", ""); $J("#image_height").val(1).attr("id", "");',
   },
   {
     id: 'featured',
@@ -99,13 +114,13 @@ export const SHOWCASE_MODES: readonly ShowcaseModeDef[] = [
     defaultHeight: 460,
     uploadUrl: 'https://steamcommunity.com/sharedfiles/edititem/767/3/',
     consoleSnippet:
-      'document.getElementsByName("image_width")[0].value = 999999; document.getElementsByName("image_height")[0].value = 1;',
+      '$J("#image_width").val(1000).attr("id", ""); $J("#image_height").val(1).attr("id", "");',
   },
   {
     id: 'workshop',
-    label: 'Workshop Showcase (5 × 150px)',
+    label: 'Workshop Showcase (5 × 122px)',
     shortLabel: 'Workshop',
-    description: 'Five 150px vertical strips spanning the showcase width.',
+    description: 'Five 122px vertical strips spanning the 630px showcase width.',
     defaultHeight: 360,
     uploadUrl: 'https://steamcommunity.com/sharedfiles/edititem/767/3/',
     consoleSnippet:
@@ -187,21 +202,20 @@ export function computeSliceRects(
   yOffset: number,
   cropHeight: number,
 ): ShowcaseGeometryResult {
-  const safeW = Math.max(320, Math.round(Number(bgWidth) || 1920));
-  const safeH = Math.max(200, Math.round(Number(bgHeight) || 1080));
   const g = STEAM_PROFILE_GEOMETRY;
+  const safeW = Math.max(320, Math.round(Number(bgWidth) || 1920));
+  const safeH = Math.max(g.MIN_CROP_HEIGHT, Math.round(Number(bgHeight) || 1080));
 
   const profileOffsetX = Math.round((safeW - g.CONTENT_WIDTH) / 2);
   const stageXInBg = Math.max(0, profileOffsetX + g.LEFT_COL_OFFSET + g.SHOWCASE_PAD_X);
-  const clampedY = Math.max(0, Math.min(Math.max(0, safeH - 80), Math.round(yOffset)));
-  const maxAvailH = Math.max(80, safeH - clampedY);
-  const h = Math.max(80, Math.min(maxAvailH, Math.round(cropHeight)));
+
+  const h = Math.max(g.MIN_CROP_HEIGHT, Math.min(safeH, Math.round(cropHeight)));
+  const maxY = Math.max(0, safeH - h);
+  const clampedY = Math.max(0, Math.min(maxY, Math.round(yOffset)));
 
   let warning = '';
   if (safeW < g.CONTENT_WIDTH) {
-    warning = `Background is narrow (${safeW}px < ${g.CONTENT_WIDTH}px). Steam will tile or letterbox it.`;
-  } else if (safeW > 1920) {
-    warning = `Background is wider than 1920px (${safeW}px). Viewers on 1080p screens will see edges cropped.`;
+    warning = `Background is narrow (${safeW}px < ${g.CONTENT_WIDTH}px). Steam will tile or letterbox it; slices may not align seamlessly.`;
   }
 
   const slices: SliceRect[] = [];
@@ -248,9 +262,8 @@ export function computeSliceRects(
     });
   } else if (mode === 'workshop') {
     const count = 5;
-    // Fit 5 tiles cleanly inside 630px (122px * 5 + 4 * 5px = 630px) or source 150px wide
-    const tileW = 122;
-    const gap = 5;
+    const tileW = g.WORKSHOP_TILE_W;
+    const gap = g.WORKSHOP_GAP;
     stageWidth = count * tileW + (count - 1) * gap;
     for (let i = 0; i < count; i += 1) {
       const offset = i * (tileW + gap);
@@ -281,19 +294,20 @@ export function computeSliceRects(
       height: h,
     });
     const gapY = g.SCREENSHOT_SMALL_GAP;
-    const smallH = Math.max(20, Math.floor((h - gapY * 3) / 4));
+    const baseSmallH = Math.max(20, Math.floor((h - gapY * 3) / 4));
     for (let i = 0; i < 4; i += 1) {
-      const sy = i * (smallH + gapY);
+      const sy = i * (baseSmallH + gapY);
+      const tileH = i === 3 ? Math.max(20, h - sy) : baseSmallH;
       slices.push({
         id: `ss-side-${i + 1}`,
         label: `Side ${i + 1}`,
-        filename: `0${i + 2}_screenshot_side${i + 1}_${g.ARTWORK_SIDE_W}x${smallH}.png`,
+        filename: `0${i + 2}_screenshot_side${i + 1}_${g.ARTWORK_SIDE_W}x${tileH}.png`,
         srcX: stageXInBg + g.ARTWORK_MAIN_W + g.ARTWORK_GAP,
         srcY: clampedY + sy,
         stageX: g.ARTWORK_MAIN_W + g.ARTWORK_GAP,
         stageY: sy,
         width: g.ARTWORK_SIDE_W,
-        height: smallH,
+        height: tileH,
       });
     }
   }
@@ -303,6 +317,7 @@ export function computeSliceRects(
     stageXInBg,
     stageWidth,
     stageHeight: h,
+    maxY,
     slices,
     warning,
   };
@@ -371,18 +386,28 @@ export function matchSteamProfileTheme(rgb: [number, number, number]): SteamProf
   return best;
 }
 
-/** Rank emoticons from the 88k catalog by HLS color harmony with target [hue, bright, sat]. */
+/** Rank emoticons from the 88k catalog by HLS color harmony with optional budget/owned/offset filters. */
 export function rankColorMatchedEmotes(
   targetHls: [number, number, number],
   emotes: readonly GalleryItem[],
   limit = 16,
+  opts?: {
+    maxPriceUsd?: number;
+    ownedSet?: Set<string>;
+    offset?: number;
+  },
 ): GalleryItem[] {
   const [th, tl, ts] = targetHls;
+  const maxPrice = opts?.maxPriceUsd ?? 0;
+  const ownedSet = opts?.ownedSet;
   const scored: Array<{ item: GalleryItem; dist: number }> = [];
 
   for (let i = 0; i < emotes.length; i += 1) {
     const e = emotes[i];
-    // Skip completely grayscale/washed-out icons if target has color
+    if (ownedSet && !ownedSet.has(e.ownedKey) && !ownedSet.has(e.nameLower)) continue;
+    if (maxPrice > 0 && (!Number.isFinite(e.priceUsd) || e.priceUsd <= 0 || e.priceUsd > maxPrice)) {
+      continue;
+    }
     if (ts > 35 && e.saturation < 25) continue;
     const rawDh = Math.abs(e.hue - th);
     const dh = Math.min(rawDh, 255 - rawDh);
@@ -393,19 +418,39 @@ export function rankColorMatchedEmotes(
   }
 
   scored.sort((a, b) => a.dist - b.dist);
-  return scored.slice(0, limit).map((s) => s.item);
+  const start = Math.max(0, opts?.offset ?? 0);
+  const slice = scored.slice(start, start + limit);
+  if (slice.length === 0 && start > 0) {
+    return scored.slice(0, limit).map((s) => s.item);
+  }
+  return slice.map((s) => s.item);
 }
 
 /** Build a ready-to-paste Steam Info Box emoticon divider bar. */
-export function buildEmoteDividerBar(emotes: readonly GalleryItem[], count = 14): string {
-  const usable = emotes.filter((e) => Boolean(e.name)).slice(0, 3);
-  if (usable.length === 0) return '';
-  const tokens: string[] = [];
+export function buildEmoteDividerBar(
+  emotes: readonly GalleryItem[],
+  count = 14,
+  pattern: DividerPattern = 'trio',
+): { codes: string[]; text: string; items: GalleryItem[] } {
+  const take = pattern === 'solid' ? 1 : pattern === 'alternating' ? 2 : 3;
+  const usable = emotes.filter((e) => Boolean(e.name)).slice(0, take);
+  if (usable.length === 0) return { codes: [], text: '', items: [] };
+  const codes: string[] = [];
+  const items: GalleryItem[] = [];
   for (let i = 0; i < count; i += 1) {
-    const raw = usable[i % usable.length].name.replace(/^:+|:+$/g, '');
-    tokens.push(`:${raw}:`);
+    const em = usable[i % usable.length];
+    const raw = em.name.replace(/^:+|:+$/g, '');
+    codes.push(`:${raw}:`);
+    items.push(em);
   }
-  return tokens.join('');
+  return { codes, text: codes.join(''), items };
+}
+
+export function formatBytes(bytes: number): string {
+  const b = Math.max(0, Math.round(Number(bytes) || 0));
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${Math.round(b / 1024)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 /** Standard CRC32 table for pure-TS STORE ZIP builder. */
@@ -434,12 +479,26 @@ export interface ZipEntryInput {
   data: Uint8Array;
 }
 
+function getDosDateTime(date = new Date()): { dosTime: number; dosDate: number } {
+  const year = Math.max(1980, Math.min(2107, date.getFullYear()));
+  const dosTime =
+    ((date.getHours() & 0x1f) << 11) |
+    ((date.getMinutes() & 0x3f) << 5) |
+    ((date.getSeconds() >> 1) & 0x1f);
+  const dosDate =
+    (((year - 1980) & 0x7f) << 9) |
+    (((date.getMonth() + 1) & 0x0f) << 5) |
+    (date.getDate() & 0x1f);
+  return { dosTime, dosDate };
+}
+
 /**
  * Zero-dependency PKZIP STORE (method 0) archive builder.
  * PNG/JPEG slices are already compressed, so STORE packs in <2ms with 0 bloat.
  */
 export function buildStoreZip(entries: readonly ZipEntryInput[]): Uint8Array {
   const encoder = new TextEncoder();
+  const { dosTime, dosDate } = getDosDateTime();
   const localParts: Uint8Array[] = [];
   const centralParts: Uint8Array[] = [];
   let offset = 0;
@@ -457,8 +516,8 @@ export function buildStoreZip(entries: readonly ZipEntryInput[]): Uint8Array {
     lv.setUint16(4, 20, true); // version needed
     lv.setUint16(6, 0x0800, true); // UTF-8 flag
     lv.setUint16(8, 0, true); // compression: STORE
-    lv.setUint16(10, 0, true); // mod time
-    lv.setUint16(12, 0, true); // mod date
+    lv.setUint16(10, dosTime, true);
+    lv.setUint16(12, dosDate, true);
     lv.setUint32(14, crc, true);
     lv.setUint32(18, size, true);
     lv.setUint32(22, size, true);
@@ -476,8 +535,8 @@ export function buildStoreZip(entries: readonly ZipEntryInput[]): Uint8Array {
     cv.setUint16(6, 20, true);
     cv.setUint16(8, 0x0800, true);
     cv.setUint16(10, 0, true);
-    cv.setUint16(12, 0, true);
-    cv.setUint16(14, 0, true);
+    cv.setUint16(12, dosTime, true);
+    cv.setUint16(14, dosDate, true);
     cv.setUint32(16, crc, true);
     cv.setUint32(20, size, true);
     cv.setUint32(24, size, true);
@@ -542,8 +601,8 @@ export function buildUploadGuideText(opts: {
     ``,
     `How to upload seamlessly to Steam (long artwork trick):`,
     `1. Open ${opts.modeDef.uploadUrl} in your desktop browser (signed into Steam).`,
-    `2. Select one of the PNG files above and give it a title.`,
-    `3. Open your browser DevTools Console (F12 -> Console tab) and paste:`,
+    `2. Select one of the files above and enter a title FIRST.`,
+    `3. Open DevTools Console (F12 -> Console tab) and paste:`,
     ``,
     `   ${opts.modeDef.consoleSnippet}`,
     ``,

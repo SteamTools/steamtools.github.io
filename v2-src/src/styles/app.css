@@ -2595,7 +2595,7 @@ dialog.st-export-dialog .st-import-footer {
   border: 0;
 }
 
-@media (max-width: 1040px) {
+@media (max-width: 1140px) {
   .st-feedback-btn,
   .st-donate-btn {
     width: 28px;
@@ -2689,7 +2689,7 @@ dialog.st-export-dialog .st-import-footer {
   }
 }
 
-@media (max-width: 860px) {
+@media (max-width: 960px) {
   .st-topbar {
     padding: 7px 10px;
   }

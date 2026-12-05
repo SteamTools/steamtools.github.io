@@ -63,6 +63,7 @@
   let lightboxItem = $state<GalleryItem | null>(null);
   let lightboxImgUrl = $state('');
   let lightboxLoading = $state(false);
+  let lightboxImgLoaded = $state(false);
   let lightboxError = $state('');
   let lightboxDialogEl = $state<HTMLDialogElement | null>(null);
 
@@ -283,6 +284,7 @@
     lightboxImgUrl = '';
     lightboxError = '';
     lightboxLoading = true;
+    lightboxImgLoaded = false;
     if (lightboxDialogEl && !lightboxDialogEl.open) {
       lightboxDialogEl.returnValue = '';
       lightboxDialogEl.showModal();
@@ -771,11 +773,19 @@
   {#if lightboxItem}
     <div class="st-dialog-body">
       <div class="st-lightbox-stage">
-        {#if lightboxLoading}
-          <span style="color: #aebcca; font-size: 13px;">Loading full background...</span>
-        {:else if lightboxImgUrl}
-          <img src={lightboxImgUrl} alt={lightboxItem.name} />
-        {:else}
+        {#if lightboxLoading || (lightboxImgUrl && !lightboxImgLoaded)}
+          <span style="color: #aebcca; font-size: 13px; position: absolute;">Loading full background...</span>
+        {/if}
+        {#if lightboxImgUrl}
+          <img
+            src={lightboxImgUrl}
+            alt={lightboxItem.name}
+            style:opacity={lightboxImgLoaded ? '1' : '0'}
+            style="transition: opacity 0.15s ease;"
+            onload={() => { lightboxImgLoaded = true; }}
+            onerror={() => { lightboxImgLoaded = true; lightboxError = 'Failed to load full-resolution image.'; }}
+          />
+        {:else if !lightboxLoading}
           <span style="color: #e49797; font-size: 13px; padding: 16px;">
             {lightboxError || 'Image unavailable'}
           </span>
