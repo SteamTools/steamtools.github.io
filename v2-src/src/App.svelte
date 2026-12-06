@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Component } from 'svelte';
   import AppShell from './components/AppShell.svelte';
+  import { ensureConfigLoaded } from './lib/bridge.ts';
   import { routerStore, type RouteId } from './lib/router.svelte.ts';
 
   const viewLoaders: Record<RouteId, () => Promise<{ default: Component }>> = {
@@ -17,6 +18,9 @@
   async function loadView(
     loader: () => Promise<{ default?: Component } | undefined>,
   ): Promise<Component> {
+    if (typeof window !== 'undefined' && !window.STEAMTOOLS_CONFIG) {
+      await ensureConfigLoaded();
+    }
     const mod = await loader();
     if (!mod?.default) {
       throw new Error('View module unavailable (stale build or interrupted load)');

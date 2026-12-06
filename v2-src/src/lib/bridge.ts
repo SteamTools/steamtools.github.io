@@ -83,6 +83,47 @@ export const httpShim = {
   },
 };
 
+let configLoadPromise: Promise<SteamToolsConfigGlobal> | null = null;
+
+export function ensureConfigLoaded(): Promise<SteamToolsConfigGlobal> {
+  if (typeof window === 'undefined') {
+    return Promise.reject(new Error('STEAMTOOLS_CONFIG is unavailable outside browser'));
+  }
+  if (window.STEAMTOOLS_CONFIG) {
+    return Promise.resolve(window.STEAMTOOLS_CONFIG);
+  }
+  if (configLoadPromise) {
+    return configLoadPromise;
+  }
+  configLoadPromise = new Promise<SteamToolsConfigGlobal>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>('script[src*="steamtools-config.js"]');
+    const src = existing?.getAttribute('src') || '/js/steamtools-config.js';
+    const script = document.createElement('script');
+    script.src = src;
+    script.async = true;
+    const timer = window.setTimeout(() => {
+      configLoadPromise = null;
+      reject(new Error('Timed out loading site configuration — please reload the page.'));
+    }, 8000);
+    script.onload = () => {
+      window.clearTimeout(timer);
+      if (window.STEAMTOOLS_CONFIG) {
+        resolve(window.STEAMTOOLS_CONFIG);
+      } else {
+        configLoadPromise = null;
+        reject(new Error('Site configuration failed to initialize — please reload the page.'));
+      }
+    };
+    script.onerror = () => {
+      window.clearTimeout(timer);
+      configLoadPromise = null;
+      reject(new Error('Failed to load site configuration — please check your connection or reload.'));
+    };
+    (document.head || document.documentElement).appendChild(script);
+  });
+  return configLoadPromise;
+}
+
 export function getCfg(): SteamToolsConfigGlobal {
   if (!window.STEAMTOOLS_CONFIG) {
     throw new Error('STEAMTOOLS_CONFIG is not loaded');
