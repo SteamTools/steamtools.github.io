@@ -76,6 +76,7 @@ import {
   paintLine,
   paintRect,
   parseImportedMosaic,
+  parseManualEmoteInput,
   shiftGrid,
 } from '../v2-src/src/lib/mosaticon-logic.ts';
 import { parseRouteFromPathname } from '../v2-src/src/lib/route-logic.ts';
@@ -360,6 +361,32 @@ test('gallery-logic normalizes v3 items, filters HLS/price/owned, and resolves l
   assert.equal(getEmoteFallbackImgUrl(unpackedOnly[0], 'https://econ.example', false), 'https://econ.example/image/hashImg1/64fx64f');
   assert.equal(getEmoteFallbackImgUrl(unpackedOnly[0], 'https://econ.example', true), 'https://econ.example/image/hashImg1/18fx18f');
   assert.equal(getBgFallbackImgUrl(unpackedOnly[0], 'https://econ.example'), 'https://econ.example/image/hashImg1/256fx160f');
+
+  const pointsShopBg = normalizeGalleryItems(
+    [{
+      name: 'Shop Only BG',
+      game: 'Shop Game',
+      price: null,
+      url: '753/3569500-Shop%20Only%20BG',
+      hls: [0, 0, 0],
+      img: 'https://cdn.fastly.steamstatic.com/steamcommunity/public/images/items/3569500/shop.jpg',
+    }],
+    {},
+    'backgrounds',
+  );
+  assert.equal(
+    getBgFallbackImgUrl(pointsShopBg[0], 'https://econ.example'),
+    'https://cdn.fastly.steamstatic.com/steamcommunity/public/images/items/3569500/shop.jpg',
+  );
+});
+
+test('mosaticon parseManualEmoteInput handles single/multiple :emote: tokens and rejects SteamIDs/URLs', () => {
+  assert.deepEqual(parseManualEmoteInput(':MindreadCat:'), ['MindreadCat']);
+  assert.deepEqual(parseManualEmoteInput('  :foo: :bar:, :FOO: ːbazː '), ['foo', 'bar', 'baz']);
+  assert.deepEqual(parseManualEmoteInput('76561197960287930'), []);
+  assert.deepEqual(parseManualEmoteInput('https://steamcommunity.com/id/gabelogannewell'), []);
+  assert.deepEqual(parseManualEmoteInput('gabelogannewell'), []);
+  assert.deepEqual(parseManualEmoteInput(''), []);
 });
 
 test('games-logic decodes v2 bitmasks, computes intersection, and filters tri-state flags', () => {

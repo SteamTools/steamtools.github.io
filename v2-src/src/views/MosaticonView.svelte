@@ -26,6 +26,7 @@
     paintLine,
     paintRect,
     parseImportedMosaic,
+    parseManualEmoteInput,
     resizeGrid,
     shiftGrid,
     type EmoteColorEntry,
@@ -265,13 +266,29 @@
 
   async function resolveAndSetPalette(
     inputs: Array<{ cleanName: string; inlineB64?: string }>,
+    options: { append?: boolean } = {},
   ) {
+    const append = Boolean(options.append);
     resolvingColors = true;
     errorMsg = '';
+    const existingKeys = append ? new Set(palette.map((e) => e.name.toLowerCase())) : new Set<string>();
     const dedup = new Map<string, string | undefined>();
+    let skippedDupes = 0;
     for (const item of inputs) {
       const clean = sanitizeEmoteName(item.cleanName);
-      if (clean && !dedup.has(clean)) dedup.set(clean, item.inlineB64);
+      if (!clean) continue;
+      if (append && existingKeys.has(clean.toLowerCase())) {
+        skippedDupes += 1;
+        continue;
+      }
+      if (!dedup.has(clean)) dedup.set(clean, item.inlineB64);
+    }
+    if (append && dedup.size === 0) {
+      resolvingColors = false;
+      statusMsg = skippedDupes > 0
+        ? `Already in palette (${palette.length.toLocaleString()} emotes).`
+        : 'No valid :emote: names provided.';
+      return;
     }
     const cleanNames = Array.from(dedup.keys());
     const resolved = new Map<string, Uint8Array>();
@@ -393,19 +410,35 @@
       }
     }
 
-    palette = entries;
-    if (entries.length > 0) {
-      selectedBrush = entries[0].displayName;
-      if (!blankEmote || !entries.some((e) => e.displayName === blankEmote)) {
-        blankEmote = entries[0].displayName;
+    if (append) {
+      if (entries.length > 0) {
+        palette = [...palette, ...entries];
+        selectedBrush = entries[entries.length - 1].displayName;
+        if (!blankEmote || !palette.some((e) => e.displayName === blankEmote)) {
+          blankEmote = palette[0].displayName;
+        }
+        const addedLabel = entries.length === 1
+          ? entries[0].displayName
+          : `${entries.length.toLocaleString()} emotes`;
+        statusMsg = `Added ${addedLabel} to palette (${palette.length.toLocaleString()} total).`;
+      } else {
+        errorMsg = 'Could not resolve color signature for that emoticon — check the :emote: name.';
       }
-      statusMsg = `Loaded ${entries.length.toLocaleString()} palette emoticons with color signatures.`;
     } else {
-      statusMsg = 'No matching emoticon color signatures could be loaded.';
+      palette = entries;
+      if (entries.length > 0) {
+        selectedBrush = entries[0].displayName;
+        if (!blankEmote || !entries.some((e) => e.displayName === blankEmote)) {
+          blankEmote = entries[0].displayName;
+        }
+        statusMsg = `Loaded ${entries.length.toLocaleString()} palette emoticons with color signatures.`;
+      } else {
+        statusMsg = 'No matching emoticon color signatures could be loaded.';
+      }
     }
     resolvingColors = false;
 
-    if (srcRgba) {
+    if (srcRgba && (!append || entries.length > 0)) {
       runMosaicGenerator();
     }
   }
@@ -575,6 +608,22 @@
   }
 
   async function fetchOwnedEmotes() {
+    const manualEmotes = parseManualEmoteInput(importSteamId);
+    if (manualEmotes.length > 0) {
+      fetchingEmotes = true;
+      errorMsg = '';
+      try {
+        await resolveAndSetPalette(
+          manualEmotes.map((cleanName) => ({ cleanName })),
+          { append: true },
+        );
+        importSteamId = '';
+      } finally {
+        fetchingEmotes = false;
+      }
+      return;
+    }
+
     const id = importSteamId.trim() || authSteamId || '';
     if (!id) {
       openSteamImport();
@@ -954,15 +1003,22 @@
 
     <section class="st-panel" style="margin-bottom: 0;">
       <div class="st-join" style="display: flex; width: 100%; margin-bottom: 6px;">
-        <label class="st-visually-hidden" for="st-mos-steamid">Steam ID</label>
+        <label class="st-visually-hidden" for="st-mos-steamid">Steam ID or :emote:</label>
         <input
           id="st-mos-steamid"
           type="text"
           class="st-input"
           style="flex: 1; min-width: 120px;"
-          placeholder="SteamID64 or URL"
+          placeholder="SteamID, custom URL, or :emote:"
+          title="Enter a SteamID64, custom URL, or one or more :emote: names to add directly to the palette"
           bind:this={steamInputEl}
           bind:value={importSteamId}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void fetchOwnedEmotes();
+            }
+          }}
         />
         <button
           type="button"

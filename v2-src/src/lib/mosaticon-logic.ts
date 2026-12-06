@@ -542,3 +542,30 @@ export function parseImportedMosaic(rawText: string): {
     uniqueCleanNames: Array.from(uniqueSet),
   };
 }
+
+/**
+ * Parse a manual `:emote:` (or multiple `:emote1: :emote2:`) input from the
+ * Mosaticon SteamID field. Returns an empty array if the input is not purely
+ * `:emote:` tokens (e.g., a SteamID64, vanity name, or https:// profile URL).
+ */
+export function parseManualEmoteInput(rawInput: string): string[] {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return [];
+  // Must consist exclusively of :emote: / ːemoteː tokens separated by whitespace or commas.
+  const remainder = trimmed.replace(/[:ː][^:ː\s,]+[:ː]/g, '').replace(/[\s,]+/g, '');
+  if (remainder.length > 0) return [];
+
+  const tokenRegex = /[:ː]([^:ː\s,]+)[:ː]/g;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = tokenRegex.exec(trimmed)) !== null) {
+    const clean = m[1].trim();
+    const key = clean.toLowerCase();
+    if (clean && !seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+  return out;
+}

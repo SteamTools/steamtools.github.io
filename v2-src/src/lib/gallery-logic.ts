@@ -275,6 +275,8 @@ export function getEmoteFallbackImgUrl(item: GalleryItem, econBase: string, smal
 
 export function getBgFallbackImgUrl(item: GalleryItem, econBase: string): string {
   if (!item.img) return '';
+  if (/^https?:\/\//i.test(item.img)) return item.img;
+  if (item.img.startsWith('//')) return `https:${item.img}`;
   const base = String(econBase || '').replace(/\/+$/, '');
   return `${base}/image/${item.img.replace(/^\/+/, '')}/256fx160f`;
 }
