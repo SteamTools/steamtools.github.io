@@ -358,9 +358,14 @@
           } catch {
             // Try monolith fallback if batch POST fails
             try {
-              const mono = await loadDataset<Record<string, string>>('data/emote_colors.json');
-              for (const n of chunk) {
-                const b64 = mono?.[n] || mono?.[`:${n}:`];
+              const monoRaw = await loadDataset<any>('data/emote_colors.json');
+              const monoMap: Record<string, string> =
+                monoRaw && typeof monoRaw === 'object' && monoRaw.emotes && typeof monoRaw.emotes === 'object'
+                  ? monoRaw.emotes
+                  : (monoRaw && typeof monoRaw === 'object' ? monoRaw : {});
+              for (const n of remaining) {
+                if (resolved.has(n)) continue;
+                const b64 = monoMap[n] || monoMap[`:${n}:`] || monoMap[n.toLowerCase()];
                 const bytes = b64 ? decodeBase64ToBytes42(b64) : null;
                 if (bytes) {
                   resolved.set(n, bytes);

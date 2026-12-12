@@ -1303,10 +1303,24 @@
         }
       }
 
+      var isPartial = Boolean(!res.isEmoticonList && res.more_items && res.last_assetid);
+      if (isPartial && !applyDisabled) {
+        var pageTag = res.page_count === 1 ? 'Page 1 only' : (res.page_count + ' pages so far');
+        applyLabel += ' (Partial — ' + pageTag + ')';
+      }
+
       els.applyBtn.disabled = applyDisabled;
       els.applyBtn.textContent = applyLabel;
       if (wrongSourceWarning) {
         setBanner(applyDisabled ? 'error' : 'warning', wrongSourceWarning);
+      } else if (isPartial) {
+        var nextNum = (res.page_count || 1) + 1;
+        var partialMsg = mode === 'emotes'
+          ? ('Only Page ' + res.page_count + ' is loaded — more items remain on Steam. Click "Open Page ' + nextNum +
+            ' JSON" below to keep loading, or use "Open Steam EmoticonList JSON" above to get ALL emoticons in 1 page.')
+          : ('Only Page ' + res.page_count + ' is loaded — more items remain on Steam. Click "Open Page ' + nextNum +
+            ' JSON" below to continue loading, or use the 1-Click Bookmarklet to fetch all pages automatically.');
+        setBanner('warning', partialMsg);
       }
       updateSteamLinks();
     }
