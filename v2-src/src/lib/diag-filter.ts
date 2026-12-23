@@ -30,6 +30,12 @@ const FETCH_ERROR_HOST_RE =
 const FRAMELESS_TRANSIENT_LOAD_RE =
   /^(?:Load failed|Importing a module script failed\.?|Failed to fetch dynamically imported module(?::.*)?|error loading dynamically imported module(?::.*)?)$/i;
 
+const EXTENSION_ERROR_MSG_RE =
+  /(?:Invalid call to runtime\.sendMessage\(\)|Extension context invalidated|Could not establish connection\. Receiving end does not exist)/i;
+
+const EXTENSION_FRAME_RE =
+  /^(?:chrome-extension|moz-extension|safari-extension|safari-web-extension|ms-browser-extension):\/\//i;
+
 const SENTRY_INTERNAL_FILENAME_RE =
   /(?:\/(?:v2\/)?assets\/diag-client-[^/?#]+\.js(?:[?#]|$)|node_modules\/@sentry\/)/i;
 
@@ -108,6 +114,11 @@ export function shouldDropSentryEvent(event: SentryEventLike, hint?: SentryHintL
     return true;
   }
 
+  // 1b. Drop browser-extension runtime errors (e.g. Firefox `Invalid call to runtime.sendMessage(). Tab not found.`).
+  if (exceptions.some((ex) => typeof ex?.value === 'string' && EXTENSION_ERROR_MSG_RE.test(ex.value))) {
+    return true;
+  }
+
   // 2. Require at least one non-Sentry stack frame from our actual JS bundles (/v2/assets/ or /js/).
   // This drops:
   // - Ad/tracker scripts whose innermost frame is Sentry's fetch Proxy in diag-client-*.js
@@ -118,6 +129,14 @@ export function shouldDropSentryEvent(event: SentryEventLike, hint?: SentryHintL
     if (Array.isArray(ex?.stacktrace?.frames)) {
       allFrames.push(...ex.stacktrace.frames);
     }
+  }
+
+  // 2b. Drop fetch/network errors intercepted by a browser extension (e.g. chrome-extension://.../requests.js).
+  if (
+    fetchHost &&
+    allFrames.some((f) => EXTENSION_FRAME_RE.test(f?.abs_path || f?.filename || ''))
+  ) {
+    return true;
   }
 
   if (allFrames.length > 0 && !allFrames.some(isFirstPartyAppFrame)) {

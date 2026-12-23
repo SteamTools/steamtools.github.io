@@ -940,6 +940,43 @@ test('Sentry beforeSend filter drops ad/extension/translate noise while keeping 
   // 7. Non-error events (user feedback / transactions) are never dropped
   assert.equal(shouldDropSentryEvent({ type: 'feedback' }), false);
   assert.equal(shouldDropSentryEvent({ type: 'transaction' }), false);
+
+  // 8. Browser extension runtime.sendMessage() errors (STEAM-TOOLS-V) are dropped
+  assert.equal(
+    shouldDropSentryEvent({
+      exception: {
+        values: [
+          {
+            type: 'Error',
+            value: 'Invalid call to runtime.sendMessage(). Tab not found.',
+          },
+        ],
+      },
+    }),
+    true,
+  );
+
+  // 9. First-party fetch intercepted by a browser extension (STEAM-TOOLS-T) is dropped
+  assert.equal(
+    shouldDropSentryEvent({
+      exception: {
+        values: [
+          {
+            type: 'TypeError',
+            value: 'Failed to fetch (cdn.steam.tools)',
+            stacktrace: {
+              frames: [
+                { filename: 'https://steam.tools/js/steamtools-import.js?v=20261121b' },
+                { filename: 'chrome-extension://deopfbighgnpgfmhjeccdifdmhcjckoe/libs/requests.js' },
+                { filename: 'https://steam.tools/assets/diag-client-ABC123.js' },
+              ],
+            },
+          },
+        ],
+      },
+    }),
+    true,
+  );
 });
 
 test('public root HTML pages include OpenGraph, canonical, and JSON-LD', () => {
