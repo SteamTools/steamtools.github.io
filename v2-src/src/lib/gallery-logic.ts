@@ -180,6 +180,16 @@ export function filterAndSortGallery(
 
   const dir = state.reversed ? -1 : 1;
   filtered.sort((a, b) => {
+    // Always push uncomputed HLS ([0,0,0]) to the bottom on color sorts, and N/A (price <= 0) to the bottom on price sort.
+    if (state.order === 'hue' || state.order === 'brightness' || state.order === 'saturation') {
+      const aUnset = a.hue === 0 && a.brightness === 0 && a.saturation === 0;
+      const bUnset = b.hue === 0 && b.brightness === 0 && b.saturation === 0;
+      if (aUnset !== bUnset) return aUnset ? 1 : -1;
+    } else if (state.order === 'price') {
+      const aMissing = !(a.priceUsd > 0);
+      const bMissing = !(b.priceUsd > 0);
+      if (aMissing !== bMissing) return aMissing ? 1 : -1;
+    }
     let cmp = 0;
     switch (state.order) {
       case 'hue':
@@ -274,7 +284,7 @@ export function getEmoteFallbackImgUrl(item: GalleryItem, econBase: string, smal
 }
 
 export function getBgFallbackImgUrl(item: GalleryItem, econBase: string): string {
-  if (!item.img) return '';
+  if (!item.img || item.img === '?') return '';
   if (/^https?:\/\//i.test(item.img)) return item.img;
   if (item.img.startsWith('//')) return `https:${item.img}`;
   const base = String(econBase || '').replace(/\/+$/, '');

@@ -1452,6 +1452,7 @@
     emoticons: 1,
     backgrounds: 1,
     games: 1,
+    showcase: 1,
     other: 1
   };
   var MAX_TRACK_EVENTS = 30;
