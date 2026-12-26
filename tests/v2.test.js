@@ -616,17 +616,17 @@ test('built root HTML entrypoints & assets preserve theme FOUC guard, indexabili
   );
 
   const childrenIdx = appShellSvelte.indexOf('{@render children()}');
-  const lb1WrapIdx = appShellSvelte.indexOf('<div class="st-ad-lb1-wrap">');
-  const lb1Idx = appShellSvelte.indexOf('<div id="nn_lb1" class="st-ad-lb1"></div>');
   const hubIfIdx = appShellSvelte.indexOf('{#if isHub}');
   const footerIdx = appShellSvelte.indexOf('<footer class="st-footer">');
   assert.ok(
-    childrenIdx !== -1 &&
-      lb1WrapIdx > childrenIdx &&
-      lb1Idx > lb1WrapIdx &&
-      hubIfIdx > lb1Idx &&
-      footerIdx > hubIfIdx,
-    'AppShell.svelte must place persistent .st-ad-lb1-wrap/#nn_lb1 after {@render children()} and outside {#if isHub} before .st-footer',
+    childrenIdx !== -1 && hubIfIdx > childrenIdx && footerIdx > hubIfIdx,
+    'AppShell.svelte must place .st-footer inside {#if isHub} after {@render children()}',
+  );
+  assert.ok(
+    !appShellSvelte.includes('nn_lb1') &&
+      !appShellSvelte.includes('nn_skinl') &&
+      !appShellSvelte.includes('nn_skinr'),
+    'AppShell.svelte must not include removed Network N ad slots',
   );
 
   const v1IndexHtml = fs.readFileSync(path.join(REPO_ROOT, 'v1', 'index.html'), 'utf8');
@@ -648,47 +648,45 @@ test('built root HTML entrypoints & assets preserve theme FOUC guard, indexabili
     path.join(REPO_ROOT, 'v2-src', 'src', 'styles', 'app.css'),
     'utf8',
   );
-  assert.match(
-    appCss,
-    /\.st-topbar\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*20;/s,
-    '.st-topbar must establish a z-index: 20 stacking context above ad skins',
-  );
-  assert.match(
-    appCss,
-    /\.st-sheet\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*20;/s,
-    '.st-sheet must establish a z-index: 20 stacking context above ad skins',
-  );
-  assert.match(
-    appCss,
-    /#celtra-skin-container-background\s*\{[^}]*z-index:\s*0\s*!important;/s,
-    '#celtra-skin-container-background must stay behind the sheet',
-  );
   assert.ok(
-    appCss.includes('#nn_skinl') && appCss.includes('#nn_skinr'),
-    'app.css should style #nn_skinl and #nn_skinr skin slots',
-  );
-  assert.ok(
-    appCss.includes('.st-ad-lb1-wrap') &&
-      appCss.includes('max-width: calc(50% - 636px)') &&
-      appCss.includes('iframe[width="301"]') &&
-      appCss.includes('iframe[width="250"]') &&
-      appCss.includes(':not([id^="sp_message"])'),
-    'app.css must include generalized ad-sandbox wrappers, geometric side-skin clamps, all slot width breakpoints, and GDPR modal preservation',
+    !appCss.includes('#nn_skinl') &&
+      !appCss.includes('#nn_skinr') &&
+      !appCss.includes('#nn_lb1') &&
+      !appCss.includes('.st-ad-lb1-wrap'),
+    'app.css should not contain removed Network N ad styles',
   );
   assert.match(
     appCss,
-    /iframe\s*\{\s*color-scheme:\s*light;\s*\}/s,
-    'app.css must set color-scheme: light on iframes so transparent ad frames do not get an opaque white dark-mode canvas',
+    /\.st-footer\s*\{[^}]*margin-block-start:\s*auto;/s,
+    '.st-footer should use margin-block-start: auto so Hub footer stays pinned to the bottom',
   );
-  assert.match(
-    appCss,
-    /\.st-sheet\s+#nn_lb1\.st-ad-lb1\s*\{[^}]*margin-block-start:\s*0\s*!important;/s,
-    'app.css must neutralize injected div#nn_lb1 top margins inside .st-sheet',
-  );
-  assert.ok(
-    appCss.includes('.jpx-wp-wrapper') && appCss.includes('#jpx-wp-front-container'),
-    'app.css must guard layout and skin slots when JustPremium/GumGum wallpaper wrappers are active',
-  );
+  for (const relPath of [
+    'index.html',
+    'cards/index.html',
+    'itemvalue/index.html',
+    'backgrounds/index.html',
+    'emoticons/index.html',
+    'games/index.html',
+    'mosaticon/index.html',
+    'showcase/index.html',
+    'privacy.html',
+    'v1/index.html',
+    'v1/cards/index.html',
+    'v1/itemvalue/index.html',
+    'v1/backgrounds/index.html',
+    'v1/emoticons/index.html',
+    'v1/games/index.html',
+    'v1/mosaticon/index.html',
+  ]) {
+    const html = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
+    assert.ok(
+      !html.includes('kumo.network-n.com') &&
+        !html.includes('nn_lb1') &&
+        !html.includes('nn_skinl') &&
+        !html.includes('nn_skinr'),
+      `${relPath} must not contain Network N scripts or ad slots`,
+    );
+  }
 
   const jsFiles = assets.filter((f) => f.endsWith('.js'));
   const nonSentryJsBytes = jsFiles

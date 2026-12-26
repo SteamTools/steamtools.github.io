@@ -1,9 +1,6 @@
 <!doctype html>
 <html lang="en" ng-app="BGApp">
 <head>
-	<!-- NetworkN -->
-	<script async src="https://kumo.network-n.com/dist/app.js" site="steam-tools"></script>
-
 	<meta charset="UTF-8">
 	<meta name="robots" content="noindex, nofollow">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
@@ -329,8 +326,6 @@
 		<div class="slider" range-slider min="0" max="100" model-min="limits.min" model-max="limits.max" on-handle-up="flushRangeFilter()"></div>
 		<span class="limits-label">{{limits.rangeLabel}}</span>
 	</div>
-
-	<div id="nn_lb1" style="margin: 10px auto 0 auto"></div>
 
 	<div id="loading" ng-show="bg.length == 0">Loading...</div>
 

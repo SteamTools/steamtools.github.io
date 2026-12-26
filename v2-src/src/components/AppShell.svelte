@@ -78,9 +78,6 @@
   const year = new Date().getFullYear();
 </script>
 
-<div id="nn_skinl" class="adswitch_skin"></div>
-<div id="nn_skinr" class="adswitch_skin"></div>
-
 <div class="st-shell">
   <header class="st-topbar" class:is-hub={isHub} class:is-menu-open={mobileMenuOpen}>
     <div class="st-topbar-row">
@@ -286,10 +283,6 @@
     {/if}
 
     {@render children()}
-
-    <div class="st-ad-lb1-wrap">
-      <div id="nn_lb1" class="st-ad-lb1"></div>
-    </div>
 
     {#if isHub}
       <footer class="st-footer">
